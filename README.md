@@ -12,7 +12,8 @@ or a Python computation over a ROOT file. Fourteen analyses ship: energy
 deposition and approximate step-count occupancy (`edep`), event counts
 (`count`), muon stopping rate (`muon_stop_rate`), approximate CE sensitivity
 (`approx_ce_sensitivity`) and its full-simulation counterpart
-(`fullsim_sensitivity`), muon stops per material (`stop_materials`), the
+(`fullsim_sensitivity`), the cosmic-ray background rate after its cuts
+(`cosmic_rate`), muon stops per material (`stop_materials`), the
 online trigger's efficiency, rate and processing time (`trigger_efficiency`,
 `trigger_rate`, `trigger_timing`), the trigger efficiency read from
 EventNtuples, overall and as a function of a variable
@@ -84,7 +85,7 @@ tools/
     fullsim/                   full-simulation analyses of EventNtuple
       eventntuple.py           reading EventNtuple/ntuple; MC origin of a track
       cuts.py                  the CE-like track cuts (pyfitter cut set run1a_tsda)
-      cosmics.py               the cosmic background from the official cosmic mix
+      cosmics.py               the cosmic background: datasets, stored livetime, weights
       sensitivity.py           fullsim_sensitivity: S/sqrt(B) in the best window
   analysis_tools.py   the MCP tools: list_analyses, run_analysis
   __init__.py         __all__ — ONLY these names become tools
@@ -126,6 +127,7 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `approx_ce_sensitivity` | `nts.*.root` from `edep` | `S/sqrt(B)` for the best momentum window (or, with `cut_mode="box"`, the best momentum/time/R(max)/d0/cos box), with the cuts and its signal/DIO/cosmic counts; and the median expected 90% CL limit on R_mue in its own momentum window |
 | `stop_materials` | `nts.*.root` file(s) from the stop-finding job (e.g. MuBeam) | muon stops per material, and per generated event for the `n_gen_events` you supply |
 | `fullsim_sensitivity` | reconstructed CE-mixed-with-pileup EventNtuple `nts.*.root` file(s), e.g. CeMLeadingLogMix1BB | `S/sqrt(B)` for the best momentum window, as `approx_ce_sensitivity`, with the signal efficiency and detector response measured after the CE-like cuts |
+| `cosmic_rate` | cosmic EventNtuple `nts.*.root` file(s), e.g. a design point's split main and decay streams | the cosmic-ray background rate per second per MeV/c after `fullsim_sensitivity`'s cuts, each event counting its weight over its dataset's stored livetime, datasets adding; feeds `fullsim_sensitivity` with `cosmic_source` `rate` |
 | `trigger_efficiency` | signal digi art file(s) | fraction of events passing any of the given trigger paths, and per path |
 | `trigger_rate` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger rate in Hz averaged over the cycle (duty factor from `batch_mode`) and on spill, overall and per path |
 | `trigger_timing` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger processing time per event: mean, median, tail; per path and per module |
@@ -1237,49 +1239,48 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
 4. **Cosmics**: measured on the official cosmic mix that matches the
    inputs (`cosmic_source` `auto`; `fullsim/cosmics.py`): same tier, owner,
    configuration and mix, description `CosmicSignal` (MDC2025) or
-   `CosmicCRYAll` (Run-1B) + the mix, so
-   `nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001.root` for the CE
-   mix above. Its files pass the same cuts, trigger and time window; an
-   event counts when a cosmic made its first selected track (pileup DIO in
-   the cosmic mix is already in the DIO background). Each counted event
-   stands for (on-spill time NPOT implies) / (the sample's cosmic livetime).
-   The livetime is (S2 events resampled) x (S1 livetime per S1 event): the
-   first is the files' `dh.gencount` in SAM (50M per MDC2025au file, the
-   S2 events behind its mcs parent), the second the S1 CRY sample's,
-   measured once from its subrun products (2.2882e-4 s for
-   `sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab`, 0.27% rms over 318 subruns;
-   `cosmic_livetime_per_event` overrides it). The livetime stored in the
-   files is not used: `Mu2eProductMixer::endSubRun` truncates it with an
-   integer division (zero or up to ~25% low, for samples made before
-   Offline `52ff4a0d`, 2026-08-24), and EventNtuple keeps none.
-   The 500 MDC2025au files hold 5.7e6 s, about 54 times the on-spill time
-   of 1e18 POT; `cosmic_max_files` reads only the first ones (~6 s each).
-   With the default cuts, 272 cosmic tracks pass in 100-110 MeV/c inside
-   540-1650 ns: 4.76e-6 per s per MeV/c (6% statistical), 2.7 times below
-   the flat Run-1A rate, so 0.71 cosmics instead of 1.90 in the best window
-   for 1e18 POT (`fullsim/README.md` has the full run).
-   `cosmic_shape` `flat` (default) spreads the count in [100, 110) MeV/c
-   evenly per MeV/c, never below the 90% CL limit for none seen (2.303
-   events, so one or two tracks score it too and a track seen never lowers
-   the rate), since the window scan would otherwise chase the gaps between
-   single events; `measured` bins them as they are. `cosmic_source` `rate` keeps
-   the old model, flat at `cosmic_rate_per_s_per_mev` over the on-spill
-   time, as `approx_ce_sensitivity` has it; a SAM dataset name measures on
-   that sample; a path (anything with a `/`: comma-separated `.root` files,
-   directories or globs) measures on EventNtuple files on disk. Their
-   livetime still comes from SAM by file name (copies of official files
-   work as they are, but a file name may appear only once); for files SAM
-   does not know, give it as `cosmic_livetime_s`, which also overrides the
-   SAM livetime of any sample and cannot be combined with
-   `cosmic_max_files`. `cosmic_rate_per_s_per_mev` is refused unless at
-   its default when the cosmics are measured. Settings that cannot work
-   (a missing path, an `auto` with inputs it cannot match) are refused
-   before any file is read. The files read are listed in
-   `cosmic_sample.files`. The cosmic files take the same `cut_set`,
-   thresholds and time window as the CE. This is the fixed-cut result; `cut_mode`
-   `optimize` tunes against the same cosmic mix's tracks, read in the same
-   pass and weighted the same way (`opt_cosmic_livetime_s`), so it needs
-   the mix (`cosmic_source` not `rate`).
+   `CosmicCRYAll` (Run-1B) + the mix. One or more comma-separated SAM
+   dataset names measure on those instead, and a path (anything with a
+   `/`: comma-separated `.root` files, directories or globs) on EventNtuple
+   files on disk, each a Mu2e file name. The files pass the same cuts,
+   trigger and time window; an event counts when a cosmic made its first
+   selected track (pileup DIO in a cosmic mix is already in the DIO
+   background). Three rules, the same for every sample:
+   - **Livetime**: the one the ntuples store per subrun
+     (`EventNtuple/subrunNtuple` `cosmicLivetime`), summed over the subruns
+     read. Stage 2 recomputes it from the events it resampled, so it is
+     right for any events per job. Samples made before Offline `52ff4a0d`
+     (2026-08-24) store one that is too low (an integer division in
+     `Mu2eProductMixer::endSubRun`; the official MDC2025be cosmic mixes by
+     22%), and ntuples older than EventNtuple 6.17 (MDC2025au) store none
+     and are refused. A subrun listed twice, or a stored value that is not
+     positive, is refused.
+   - **Datasets**: each dataset (file name without its sequencer) is one
+     part of the cosmic flux; its events count against its own livetime
+     and the datasets' rates add, so a split sample's main and decay
+     streams go in together. Two datasets that differ only in
+     configuration are the same sample twice and are refused.
+   - **Weights**: `cosmic_weight` names a member of the ntuples' `evtwt`
+     struct (`FamilySplit` for a FamilySplitSource sample); copies of one
+     input event (event // 4000) count once in the error. Empty: unweighted.
+   Each counted event stands for its weight x (on-spill time NPOT implies)
+   / (its dataset's livetime). `cosmic_max_files` reads only the first
+   files by name of each dataset. `cosmic_shape` `flat` (default) spreads
+   the weighted count in [100, 110) MeV/c evenly per MeV/c, never below the
+   90% CL limit for none seen (2.303 tracks of the weight one track
+   carries, so one or two tracks score it too and a track seen never
+   lowers the rate), since the window scan would otherwise chase the gaps
+   between single events; `measured` bins them as they are. `cosmic_source`
+   `rate` keeps the old model, flat at `cosmic_rate_per_s_per_mev` over the
+   on-spill time, as `approx_ce_sensitivity` has it (`cosmic_rate` measures
+   such a rate); `cosmic_rate_per_s_per_mev` is refused unless at its
+   default when the cosmics are measured, and `cosmic_weight` with `rate`.
+   Settings that cannot work (a missing path, an `auto` with inputs it
+   cannot match) are refused before any file is read. The files read are
+   listed in `cosmic_sample.files`. This is the fixed-cut result; `cut_mode`
+   `optimize` tunes against the same cosmic sample's tracks, read in the
+   same pass and weighted the same way (`opt_cosmic_livetime_s`), so it
+   needs one unweighted cosmic dataset (`cosmic_source` not `rate`).
 5. **Window**: `approx_ce_sensitivity`'s `scan_signal_box` over momentum. The
    time window is fixed.
 
@@ -1288,8 +1289,10 @@ The metrics carry `approx_ce_sensitivity`'s meanings: `signal_rate`,
 and `npot`, `stopped_muons_per_pot`, `n_stopped_muons`, `rmue`,
 `n_conversions` and `cosmic_rate_per_s_per_mev` (measured, per second per
 MeV/c of on-spill time, unless `cosmic_source` is `rate`) behind them. The
-cosmic sample: `cosmic_livetime_s`, `cosmic_weight` (run events per cosmic
-event), `n_cosmic_files`, `n_cosmic_events`, `n_cosmic_counted` (in the
+cosmic sample: `cosmic_livetime_s` (summed over its datasets),
+`n_cosmic_datasets`, `cosmic_n_eff` and `cosmic_rate_rel_err` (the
+effective number of tracks in 100-110 MeV/c and the rate's relative error),
+`n_cosmic_files`, `n_cosmic_events`, `n_cosmic_counted` (in the
 time window, any momentum), `n_cosmic_flat_range` (in 100-110 MeV/c) and
 `cosmic_upper_limit` (1 when fewer than 2.303 were seen, so the limit was
 scored); all -1 with `rate`. Also
@@ -1304,12 +1307,28 @@ On `nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root`
 3595 CE pass the `run1a_tsda` cuts in 540-1650 ns: efficiency 0.18. For
 1e18 POT (7.67e14 stopped mu-, 46.7 conversions at R_mue = 1e-13) the best
 window is [103.5, 104.7] MeV/c with S = 5.62, DIO 0.0011 and, with
-`cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. With the first
-three files of the cosmic mix (`cosmic_max_files` 3; 3.4e4 s of cosmics),
-2 cosmic tracks pass in 100-110 MeV/c, so the 2.303 floor is scored:
-cosmics 0.995, S/sqrt(B) = 5.63. With stopped muons per POT in, the DIO is
-negligible and the cosmics set the window. `tests/test_tools.py` locks
-both in.
+`cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. With `auto` the
+matching MDC2025au cosmic mix is refused: its ntuples store no livetime.
+With stopped muons per POT in, the DIO is negligible and the cosmics set
+the window. `tests/test_tools.py` locks both in.
+
+## cosmic_rate
+
+The cosmic-ray background rate per second per MeV/c after
+`fullsim_sensitivity`'s own cuts, measured from cosmic EventNtuple files
+given as the inputs, with the score's selection (`reduce_data`, not a copy)
+and its cosmic rules (`fullsim/cosmics.py`): the events whose first track a
+cosmic made, in `p_window` (default 100,110 MeV/c, as [low, high), the
+range the score's flat rate is counted in) and the time window, each
+counting its event weight (`weight`, e.g. `FamilySplit`; empty: 1) over the
+livetime its dataset's ntuples store; datasets add. It takes the score's
+`cut_set`, thresholds, cuts, trigger paths and time window. No track in
+the windows is an error (the rate is unmeasured, not zero). Metrics:
+`cosmic_rate_per_s_per_mev`, `rate_rel_err`, `n_tracks`, `sum_w` (event
+weights), `n_eff`, `max_weight_share`, `livetime_s`, `n_subruns`,
+`n_datasets`, `n_files`, `n_events`; each dataset's rate is in the extra.
+The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
+`cosmic_source` `rate`.
 
 Unlike `approx_ce_sensitivity`, whose normalization is its macro's (signal
 NPOT x BR and DIO NPOT x (1 - capture fraction), with no stopped muons per
@@ -1707,11 +1726,11 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-355 tests, none of which start a mu2e job. Only one reaches SAM:
-`test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs the cosmic
-livetime from `dh.gencount`; it skips only when SAM or metacat cannot be
-reached or the files are not on disk or staged, and any other failure
-fails it;
+374 tests, none of which start a mu2e job. Only one reaches SAM:
+`test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
+find the cosmic mix (and expects it refused for storing no livetime); it
+skips only when SAM or metacat cannot be reached or the files are not on
+disk or staged, and any other failure fails it;
 the others use fakes (the catalog tests) or pass the numbers SAM would give. (The `ana` env has no pytest, so
 these are bare asserts.)
 
