@@ -30,13 +30,14 @@ files) instead of from EdepAna's truth-level tree:
    (reconstructed momentum at the tracker front minus true momentum at
    birth: energy loss and resolution together), normalized to the measured
    efficiency so DIO electrons pass the selection as CE ones do.
-4. Cosmic background: measured on a cosmic sample (cosmics.py), by default
-   the official cosmic mix that matches the inputs (CosmicSignalMix1BB for
-   CeMLeadingLogMix1BB, same configuration). Its files go through the same
-   cuts and time window; the selected events whose first track a cosmic
-   made each stand for their weight times the on-spill time NPOT implies
-   over the cosmic livetime their dataset's ntuples store, spread flat over
-   the momentum axis at the count in 100-110 MeV/c by default. With
+4. Cosmic background: measured on the cosmic sample cosmic_source names
+   (cosmics.py), e.g. the official cosmic mix made like the inputs
+   (CosmicSignalMix1BB for CeMLeadingLogMix1BB, same configuration). Its
+   files go through the same cuts and time window; the selected events
+   whose first track a cosmic made each stand for their weight times the
+   on-spill time NPOT implies over the cosmic livetime their dataset's
+   ntuples store, spread flat over the momentum axis at the count in
+   100-110 MeV/c by default. With
    cosmic_source 'rate', flat at `cosmic_rate_per_s_per_mev` instead, as
    approx_ce_sensitivity has it. (cut_mode="optimize" tunes against the
    same cosmic sample's tracks, so it needs one.)
@@ -50,7 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from ... import catalog
-from ...catalog import (CatalogError, NoSuchDataset, dataset_file_names,
+from ...catalog import (CatalogError, dataset_file_names,
                         resolve_inputs)
 from ...spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
 from ...spectrum import Kernel, Spectrum
@@ -375,28 +376,7 @@ def _optimize_lines(result, extra) -> list[str]:
 
 # --- the measured cosmics ----------------------------------------------------
 
-def find_cosmic_datasets(source: str, input_names: list[str]) -> list[str]:
-    """The cosmic datasets cosmic_source names (comma-separated), or for
-    'auto' the first of the official mixes matching the inputs that the
-    catalogs know. Only a definite "no such dataset" moves on to the next
-    candidate: a catalog that cannot be reached is raised, so a network
-    failure never picks another sample or reads as "no cosmic mix"."""
-    if source.strip().lower() != cosmics.COSMIC_AUTO:
-        return [name.strip() for name in source.split(",") if name.strip()]
-    candidates = cosmics.cosmic_datasets_for(input_names)
-    for candidate in candidates:
-        try:
-            if dataset_file_names(candidate, catalog.CLIENT)[0]:
-                return [candidate]
-        except NoSuchDataset:
-            continue
-    raise cosmics.CosmicError(
-        f"no cosmic mix matching the inputs in SAM or metacat (tried "
-        f"{', '.join(candidates)}); name one in cosmic_source, or 'rate' "
-        "for the flat rate")
-
-
-def check_cosmic_source(params: dict, input_names: list[str]) -> None:
+def check_cosmic_source(params: dict) -> None:
     """Refuse a cosmic setting that cannot work, from the names alone, before
     any file is read (the CE files and the stop chain take minutes, the
     cosmic sample most of an hour)."""
@@ -423,16 +403,13 @@ def check_cosmic_source(params: dict, input_names: list[str]) -> None:
     if cosmics.is_path_source(source):
         cosmics.dataset_groups(cosmics.cosmic_paths(source))
         return
-    words = [w.strip().lower() for w in source.split(",") if w.strip()]
-    if len(words) > 1 and {cosmics.COSMIC_AUTO, cosmics.COSMIC_RATE} & set(words):
+    if cosmics.COSMIC_RATE in [w.strip().lower() for w in source.split(",")]:
         raise cosmics.CosmicError(
-            f"cosmic_source {source!r}: 'auto' and 'rate' stand alone; list "
-            "dataset names, or paths, or one of those two")
-    if words == [cosmics.COSMIC_AUTO]:
-        cosmics.cosmic_datasets_for(input_names)
+            f"cosmic_source {source!r}: 'rate' stands alone; list dataset "
+            "names, or paths, or 'rate'")
 
 
-def cosmic_groups(params: dict, input_names: list[str]) -> dict[str, list[Path]]:
+def cosmic_groups(params: dict) -> dict[str, list[Path]]:
     """The files of the cosmic sample cosmic_source names, grouped by dataset
     (cosmics.dataset_groups), each dataset capped at cosmic_max_files."""
     source = params["cosmic_source"].strip()
@@ -441,7 +418,7 @@ def cosmic_groups(params: dict, input_names: list[str]) -> dict[str, list[Path]]
         paths = cosmics.cosmic_paths(source)
     else:
         paths = []
-        for dataset in find_cosmic_datasets(source, input_names):
+        for dataset in (name.strip() for name in source.split(",") if name.strip()):
             if max_files is None:
                 paths += resolve_inputs(dataset=dataset).paths
                 continue
@@ -470,7 +447,7 @@ def measure_cosmics(params: dict, input_names: list[str], active: list[str],
         return None
     shape = params["cosmic_shape"].strip().lower()
     weight = params["cosmic_weight"].strip()
-    groups = cosmic_groups(params, input_names)
+    groups = cosmic_groups(params)
     names = [path.name for files in groups.values() for path in files]
     if set(names) & set(input_names):
         raise cosmics.CosmicError(
@@ -662,10 +639,10 @@ def run(context: RunContext) -> RunOutcome:
         if (cut_mode == "optimize"
                 and params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE):
             raise FullsimError(
-                "cut_mode='optimize' tunes against the cosmic mix's tracks, so "
-                "cosmic_source cannot be 'rate': leave it 'auto' or name the "
-                "cosmic nts dataset")
-        check_cosmic_source(params, [path.name for path in context.input_paths])
+                "cut_mode='optimize' tunes against a cosmic sample's tracks, "
+                "so cosmic_source cannot be 'rate': name the cosmic nts "
+                "dataset or its files")
+        check_cosmic_source(params)
         parts, candidates = [], []
         for path in context.input_paths:
             data = read_eventntuple(path, triggers)
@@ -1015,14 +992,13 @@ SPEC = AnalysisSpec(
         ),
         ParamSpec(
             name="cosmic_source",
-            description="Where the cosmic background comes from. 'auto' (the "
-                        "default) measures it on the official cosmic mix that "
-                        "matches the inputs (same configuration and mix, "
-                        "description CosmicSignal or CosmicCRYAll + the mix). "
+            description="Where the cosmic background comes from (required). "
                         "One or more comma-separated SAM dataset names "
-                        "measure on those instead, and a path (anything with "
-                        "a '/') on EventNtuple files on disk: comma-separated "
-                        ".root files, directories (their *.root) or globs. "
+                        "measure it on those, e.g. the official cosmic mix "
+                        "made with the inputs' configuration and mix; a path "
+                        "(anything with a '/') measures it on EventNtuple "
+                        "files on disk: comma-separated .root files, "
+                        "directories (their *.root) or globs. "
                         "Each dataset (file name without its sequencer) is "
                         "one part of the cosmic flux: its files pass the same "
                         "cuts, trigger and time window, the events whose "
@@ -1037,7 +1013,7 @@ SPEC = AnalysisSpec(
                         "flat cosmic_rate_per_s_per_mev and reads no cosmic "
                         "files. Measuring reads every file of the sample "
                         "unless cosmic_max_files caps it.",
-            default=cosmics.COSMIC_AUTO, kind="text",
+            kind="text",
         ),
         ParamSpec(
             name="cosmic_max_files",

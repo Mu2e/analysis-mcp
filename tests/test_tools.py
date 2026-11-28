@@ -3280,12 +3280,12 @@ def test_fullsim_generated_events_come_from_the_nearest_ancestor_with_gencount()
 def test_fullsim_run_reports_a_file_that_is_not_an_eventntuple(tmp_dir):
     path = Path(tmp_dir) / "nts.owner.edep.test.root"
     _write_edep_tree(path, n=10)
-    # 'rate': 'auto' would refuse this file's name before reading it
     result = run_analysis(analysis="fullsim_sensitivity", data_file=str(path),
                           output_dir=tmp_dir, parameters={"cosmic_source": "rate"})
     assert result.status == "error" and "EventNtuple/ntuple" in result.message
     window = run_analysis(analysis="fullsim_sensitivity", data_file=str(path),
-                          output_dir=tmp_dir, parameters={"time_window": "1650,640"})
+                          output_dir=tmp_dir,
+                          parameters={"cosmic_source": "rate", "time_window": "1650,640"})
     assert window.status == "error" and "time_window" in window.message
 
 
@@ -3354,60 +3354,14 @@ def test_fullsim_measures_the_efficiency_on_ce_mix(tmp_dir):
 
 # --- fullsim cosmics: the cosmic background measured on a cosmic sample ------
 
-CE_MIX_NAME = "nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root"
-
-
-def test_fullsim_cosmic_mix_is_found_from_the_ce_mix_name():
-    from tools.analyses.fullsim import cosmics
-    assert cosmics.cosmic_datasets_for([CE_MIX_NAME]) == [
-        "nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001.root",
-        "nts.mu2e.CosmicCRYAllMix1BB.MDC2025au_best_v1_1-001.root"]
-    run1b = "nts.mu2e.CeEndpointMix1BB-KL.Run1Baw_best_v1_5.001470_00000010.root"
-    assert cosmics.cosmic_datasets_for([run1b])[1] == \
-        "nts.mu2e.CosmicCRYAllMix1BB-KL.Run1Baw_best_v1_5.root"
-    for names, needle in (
-            ([CE_MIX_NAME, "nts.mu2e.CeMLeadingLogMix1BB.other.001430_00000000.root"],
-             "2 datasets"),
-            (["renamed.root"], "not all SAM file names"),
-            (["nts.mu2e.CeMLeadingLog.MDC2025au.001430_00000000.root"], "mixed input")):
-        try:
-            cosmics.cosmic_datasets_for(names)
-        except cosmics.CosmicError as exc:
-            assert needle in str(exc), (needle, str(exc))
-        else:
-            raise AssertionError(f"no error for {names}")
-
-
-def test_fullsim_auto_takes_the_first_cosmic_mix_the_catalog_has(tmp_dir):
-    from tools import catalog
-    from tools.analyses.fullsim import cosmics
-    second = "nts.mu2e.CosmicCRYAllMix1BB.MDC2025au_best_v1_1-001.root"
-    real = catalog.CLIENT
-    catalog.CLIENT = FakeCatalogs(sam_defs={second: ["f"]})
-    try:
-        assert fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME]) == [second]
-        assert fs_sens.find_cosmic_datasets("my.cosmic.set.v1.root", [CE_MIX_NAME]) \
-            == ["my.cosmic.set.v1.root"]
-        catalog.CLIENT = FakeCatalogs()
-        try:
-            fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME])
-        except cosmics.CosmicError as exc:
-            assert "no cosmic mix matching" in str(exc) and "'rate'" in str(exc)
-        else:
-            raise AssertionError("no error without a cosmic mix")
-        # a catalog out of reach is said so, not taken for a missing dataset
-        # (which would move on to the next candidate)
-        catalog.CLIENT = FakeCatalogs(sam_defs={second: ["f"]}, down=True)
-        try:
-            fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME])
-        except catalog.CatalogError as exc:
-            assert "cannot list dataset" in str(exc) and "CosmicSignal" in str(exc), exc
-            assert not isinstance(exc, catalog.NoSuchDataset)
-        else:
-            raise AssertionError("a network failure picked a cosmic mix")
-        assert len(catalog.CLIENT.asked) == 1
-    finally:
-        catalog.CLIENT = real
+def test_fullsim_cosmic_source_must_be_given(tmp_dir):
+    """No default: the caller names a cosmic sample, or 'rate'."""
+    d = _fake_cosmic_files(tmp_dir)
+    r = run_analysis(analysis="fullsim_sensitivity", data_file=str(d / "nts.a.root"),
+                     output_dir=tmp_dir,
+                     parameters={"n_generated": 20000, "stopped_muons_per_pot": 7.67e-4})
+    assert r.status == "error" and "required" in r.message, r.message
+    assert "cosmic_source" in r.message, r.message
 
 
 # What the real-mix test may skip on: SAM or metacat out of reach, or the
@@ -3416,14 +3370,14 @@ UNREACHABLE = ("cannot list dataset", "not staged", "cannot look up where")
 
 
 def test_fullsim_measures_cosmics_on_the_cosmic_mix(tmp_dir):
-    """'auto' on the CE mix file finds its official cosmic mix (MDC2025au),
-    whose ntuples store no cosmic livetime: refused, saying so (needs SAM to
-    find the mix)."""
+    """The official MDC2025au cosmic mix, named: its ntuples store no cosmic
+    livetime, so it is refused, saying so (needs SAM to list the mix)."""
     if not CE_MIX_FILE.exists():
         print("     (skipped: CE mix file not on disk)")
         return
     from tools.analyses.fullsim import normalization as norm
     params = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT,
+              "cosmic_source": "nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001.root",
               "cosmic_max_files": 3}
     result = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
                           output_dir=tmp_dir, parameters=params)
@@ -3608,7 +3562,8 @@ def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
                 # a rate a hundred times below what the values say
                 "rate_per_mev": per_bin / like.width / 100,
                 "values": np.full(like.nbins, per_bin), "candidates": None}
-    base = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT}
+    base = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT,
+            "cosmic_source": "toy.cosmics"}
     with _patched(fs_sens, measure_cosmics=fake):
         r = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
                          output_dir=tmp_dir, parameters=base)
@@ -3624,14 +3579,14 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
     from tools.analyses.fullsim import cosmics
     read = []
     d = _fake_cosmic_files(tmp_dir)
-    base = {"n_generated": 20000, "stopped_muons_per_pot": 7.67e-4}
+    base = {"n_generated": 20000, "stopped_muons_per_pot": 7.67e-4,
+            "cosmic_source": "toy.cosmics"}
     with _patched(fs_sens, read_eventntuple=lambda path, triggers: read.append(path)):
         for params, needle in (
                 ({"cosmic_source": f"{tmp_dir}/missing/*.root"}, "holds no .root"),
                 ({"cosmic_source": f"{tmp_dir}/missing.root"}, "does not exist"),
-                ({"cosmic_source": "auto"}, "not all SAM file names"),
                 ({"cosmic_rate_per_s_per_mev": 1e-6}, "only with cosmic_source 'rate'"),
-                ({"cosmic_source": "rate,auto"}, "alone"),
+                ({"cosmic_source": "rate,toy.cosmics"}, "alone"),
                 ({"cosmic_source": "rate", "cosmic_weight": "FamilySplit"}, "cosmic_weight"),
                 ({"cosmic_shape": "smooth"}, "cosmic_shape")):
             r = run_analysis(analysis="fullsim_sensitivity", data_file=str(d / "nts.a.root"),
@@ -3639,11 +3594,11 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
             assert r.status == "error" and needle in r.message, (params, r.message)
     assert read == []
     # a rate with 'rate', and the default rate with a measurement, are fine
-    fs_sens.check_cosmic_source(_cosmic_params("rate", cosmic_rate_per_s_per_mev=1e-6), [])
+    fs_sens.check_cosmic_source(_cosmic_params("rate", cosmic_rate_per_s_per_mev=1e-6))
     named = _cosmic_dataset_files(tmp_dir, "CosmicSignalMix1BB", 2)
-    fs_sens.check_cosmic_source(_cosmic_params(named[0].parent), [])
+    fs_sens.check_cosmic_source(_cosmic_params(named[0].parent))
     expect_cosmic_error(lambda: fs_sens.check_cosmic_source(
-        _cosmic_params("auto", cosmic_rate_per_s_per_mev=0.0), [CE_MIX_NAME]), "'rate'")
+        _cosmic_params("toy.cosmics", cosmic_rate_per_s_per_mev=0.0)), "'rate'")
 
 
 def test_fullsim_cosmic_source_takes_paths_or_dataset_names(tmp_dir):
@@ -3655,7 +3610,7 @@ def test_fullsim_cosmic_source_takes_paths_or_dataset_names(tmp_dir):
         (d / name).write_bytes(b"")
     (d / "notes.txt").write_text("")
     (Path(tmp_dir) / "empty").mkdir()
-    assert cosmics.is_path_source(str(d)) and not cosmics.is_path_source("auto")
+    assert cosmics.is_path_source(str(d)) and not cosmics.is_path_source("rate")
     assert not cosmics.is_path_source("nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001.root")
     # a directory, a glob, files (sorted, no repeats)
     assert [p.name for p in cosmics.cosmic_paths(str(d))] == names
@@ -3675,13 +3630,9 @@ def test_fullsim_cosmic_source_takes_paths_or_dataset_names(tmp_dir):
     # a value mixing a path with a dataset name: the name is no file
     expect_cosmic_error(lambda: cosmics.cosmic_paths(f"{d / names[0]},nts.mu2e.X.c.root"),
                         "does not exist")
-    # 'rate' and 'auto' stand alone
-    for bad in ("rate,auto", "auto,nts.mu2e.X.c.root"):
-        expect_cosmic_error(lambda: fs_sens.check_cosmic_source(_cosmic_params(bad), []),
-                            "alone")
-    # several dataset names are several datasets
-    assert fs_sens.find_cosmic_datasets("nts.mu2e.A.c.root, nts.mu2e.B.c.root", []) == [
-        "nts.mu2e.A.c.root", "nts.mu2e.B.c.root"]
+    # 'rate' stands alone
+    expect_cosmic_error(lambda: fs_sens.check_cosmic_source(
+        _cosmic_params("rate,nts.mu2e.X.c.root")), "alone")
 
 
 # --- occupancy (OccupancyAna: digi and reco from a job, ntuple from a file) ---------
@@ -6850,7 +6801,8 @@ def test_fullsim_optimize_mode_runs_and_fixed_mode_reports_minus_one(tmp_dir):
         print("     (skipped: CE mix file not on disk)")
         return
     from tools.analyses.fullsim import normalization as norm
-    base = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT}
+    base = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT,
+            "cosmic_source": "toy.cosmics"}
     # optimize reads the cosmic mix through measure_cosmics; stand in for it
     # (no SAM) with toy cosmic tracks and a flat count
     rng = np.random.default_rng(5)
@@ -7275,6 +7227,15 @@ def test_fullsim_cosmic_max_files_caps_each_dataset_of_a_sam_definition(tmp_dir)
     assert len(cosmic["datasets"]) == 2 and cosmic["n_files"] == 4
     assert sorted(asked["entries"]) == sorted(p.name for p in main[:2] + decay[:2])
 
+
+def test_fullsim_several_cosmic_dataset_names_are_several_datasets(tmp_dir):
+    files = {"nts.me.CosSplit.c.root": _cosmic_dataset_files(tmp_dir, "CosSplit", 1),
+             "nts.me.CosSplitDecay.c.root": _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 1)}
+
+    def resolve_inputs(entries=None, dataset=None, max_files=None, client=None):
+        return types.SimpleNamespace(paths=files[dataset])
+    with _patched(fs_sens, resolve_inputs=resolve_inputs):
+        assert fs_sens.cosmic_groups(_cosmic_params(", ".join(files))) == files
 
 
 def main() -> int:

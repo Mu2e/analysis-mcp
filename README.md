@@ -1236,13 +1236,13 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
    events (reconstructed momentum at the tracker front minus true momentum
    at birth: energy loss and resolution together). The response integrates
    to the measured efficiency, so DIO electrons pass the selection as CE do.
-4. **Cosmics**: measured on the official cosmic mix that matches the
-   inputs (`cosmic_source` `auto`; `fullsim/cosmics.py`): same tier, owner,
-   configuration and mix, description `CosmicSignal` (MDC2025) or
-   `CosmicCRYAll` (Run-1B) + the mix. One or more comma-separated SAM
-   dataset names measure on those instead, and a path (anything with a
-   `/`: comma-separated `.root` files, directories or globs) on EventNtuple
-   files on disk, each a Mu2e file name. The files pass the same cuts,
+4. **Cosmics**: measured on the cosmic sample `cosmic_source` names
+   (required; `fullsim/cosmics.py`): one or more comma-separated SAM
+   dataset names, e.g. the official cosmic mix made with the inputs'
+   configuration and mix (`CosmicSignalMix1BB` for `CeMLeadingLogMix1BB`),
+   or a path (anything with a `/`: comma-separated `.root` files,
+   directories or globs) for EventNtuple files on disk, each a Mu2e file
+   name. The files pass the same cuts,
    trigger and time window; an event counts when a cosmic made its first
    selected track (pileup DIO in a cosmic mix is already in the DIO
    background). Three rules, the same for every sample:
@@ -1279,8 +1279,8 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
    on-spill time, as `approx_ce_sensitivity` has it (`cosmic_rate` measures
    such a rate); `cosmic_rate_per_s_per_mev` is refused unless at its
    default when the cosmics are measured, and `cosmic_weight` with `rate`.
-   Settings that cannot work (a missing path, an `auto` with inputs it
-   cannot match) are refused before any file is read. The files read are
+   Settings that cannot work (a missing path, a weight or a rate with the
+   wrong source) are refused before any file is read. The files read are
    listed in `cosmic_sample.files`. This is the fixed-cut result; `cut_mode`
    `optimize` tunes against the same cosmic sample's tracks, read in the
    same pass and weighted the same way (`opt_cosmic_livetime_s`), so it
@@ -1311,8 +1311,8 @@ On `nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root`
 3595 CE pass the `run1a_tsda` cuts in 540-1650 ns: efficiency 0.18. For
 1e18 POT (7.67e14 stopped mu-, 46.7 conversions at R_mue = 1e-13) the best
 window is [103.5, 104.7] MeV/c with S = 5.62, DIO 0.0011 and, with
-`cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. With `auto` the
-matching MDC2025au cosmic mix is refused: its ntuples store no livetime.
+`cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. The MDC2025au cosmic
+mix made like this file is refused: its ntuples store no livetime.
 With stopped muons per POT in, the DIO is negligible and the cosmics set
 the window. `tests/test_tools.py` locks both in.
 
@@ -1733,7 +1733,7 @@ python3 tests/test_tools.py
 
 369 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
-find the cosmic mix (and expects it refused for storing no livetime); it
+list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on
 disk or staged, and any other failure fails it;
 the others use fakes (the catalog tests) or pass the numbers SAM would give. (The `ana` env has no pytest, so

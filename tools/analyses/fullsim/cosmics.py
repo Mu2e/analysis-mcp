@@ -1,10 +1,11 @@
 """The cosmic background measured from cosmic EventNtuple files.
 
-The CE mix (e.g. CeMLeadingLogMix1BB) has a cosmic counterpart made with the
-same digitization, pileup and reconstruction (CosmicSignalMix1BB, same
-configuration); a per-design study may bring its own cosmic ntuples instead,
-split into weighted streams. Their events go through the same cuts and time
-window as the CE; the tracks a cosmic made are the cosmic background.
+The cosmic sample is made with the same digitization, pileup and
+reconstruction as the CE mix: the official cosmic mix (CosmicSignalMix1BB
+for CeMLeadingLogMix1BB, same configuration), or a per-design study's own
+cosmic ntuples, split into weighted streams. Its events go through the same
+cuts and time window as the CE; the tracks a cosmic made are the cosmic
+background.
 
 Every file's livetime is the one its ntuple stores per subrun
 (EventNtuple/subrunNtuple cosmicLivetime), summed over the subruns read.
@@ -22,7 +23,6 @@ sample), 1 when none is named.
 """
 
 import glob
-import re
 from pathlib import Path
 
 import numpy as np
@@ -30,15 +30,8 @@ import numpy as np
 from .provenance import dataset_of
 from .tune import COSMIC_FLAT_MEV
 
-# cosmic_source values.
-COSMIC_AUTO = "auto"
+# The cosmic_source value that reads no sample: the flat rate.
 COSMIC_RATE = "rate"
-
-# The cosmic mix datasets tried, in order, for a CE mix with mix suffix
-# <mix> (e.g. Mix1BB): CosmicSignal<mix> is MDC2025's, CosmicCRYAll<mix>
-# Run-1B's.
-COSMIC_DESCRIPTIONS = ("CosmicSignal", "CosmicCRYAll")
-MIX_SUFFIX = re.compile(r"(Mix[\w-]+)$")
 
 # shape values: flat at the count in COSMIC_FLAT_RANGE, or as measured.
 SHAPE_FLAT = "flat"
@@ -287,30 +280,6 @@ def cosmic_paths(source: str) -> list[Path]:
             f"cosmic_source names {len(repeated)} file name(s) more than once "
             f"(e.g. {name} at {' and '.join(where)}); name each file once")
     return sorted(paths, key=lambda p: p.name)
-
-
-def cosmic_datasets_for(input_names: list[str]) -> list[str]:
-    """The cosmic mix datasets that would match CE mix files `input_names`
-    (SAM file names), most likely first: same tier, owner, configuration
-    and mix, description COSMIC_DESCRIPTIONS + mix."""
-    datasets = {dataset_of(name) for name in input_names}
-    if None in datasets or len(datasets) != 1:
-        raise CosmicError(
-            "cosmic_source 'auto' finds the cosmic mix from the inputs' SAM "
-            "dataset, but the inputs "
-            + ("are not all SAM file names" if None in datasets
-               else f"come from {len(datasets)} datasets ({', '.join(sorted(datasets))})")
-            + "; name the cosmic dataset in cosmic_source, or 'rate' for "
-            "the flat rate")
-    tier, owner, description, configuration, fmt = datasets.pop().split(".")
-    mix = MIX_SUFFIX.search(description)
-    if mix is None:
-        raise CosmicError(
-            f"cosmic_source 'auto' needs a mixed input (description "
-            f"ending Mix<...>), but the inputs are {description}; name the "
-            "cosmic dataset in cosmic_source, or 'rate' for the flat rate")
-    return [f"{tier}.{owner}.{d}{mix.group(1)}.{configuration}.{fmt}"
-            for d in COSMIC_DESCRIPTIONS]
 
 
 def cosmic_counts(ev: dict, time_window: tuple[float, float]) -> np.ndarray:
