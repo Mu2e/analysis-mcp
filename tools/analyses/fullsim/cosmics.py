@@ -152,6 +152,9 @@ WEIGHT_BRANCH = "evtwt."
 # FamilySplitSource numbers the copies of one input event event // 4000, so
 # copies share that label and their errors add linearly.
 FAMILY_STRIDE = 4000
+# The weight a FamilySplitSource sample's copies carry. Counted unweighted,
+# such a sample overstates the rate (by ~100 for the split cosmic streams).
+SPLIT_WEIGHT = "FamilySplit"
 # What load_sample keeps of each file's selected events.
 SAMPLE_KEYS = ("p", "t", "origin", "run", "subrun", "event")
 
@@ -190,6 +193,31 @@ def read_event_weights(path: Path, member: str) -> dict:
     member = weight_member(tuple(weights.dtype.names or ()), member, path.name)
     return {"run": ids["run"], "subrun": ids["subrun"], "event": ids["event"],
             "w": weights[member].astype(np.float64)}
+
+
+def split_weight_values(path: Path) -> np.ndarray:
+    """The FamilySplit weights a file's events carry where their evtwt says
+    the weight is filled (nwts counts the filled members: PBIWeight, then
+    FamilySplit). Empty for a file with no such weight."""
+    import uproot
+
+    try:
+        rootfile = uproot.open(path)
+    except Exception as exc:
+        raise CosmicError(f"{path}: cannot be opened as a ROOT file ({exc})")
+    with rootfile:
+        try:
+            tree = rootfile[EVENT_TREE]
+        except KeyError:
+            return np.zeros(0)
+        if WEIGHT_BRANCH not in tree.keys():
+            return np.zeros(0)
+        weights = tree[WEIGHT_BRANCH].array(library="np")
+    members = weights.dtype.names or ()
+    if SPLIT_WEIGHT not in members:
+        return np.zeros(0)
+    filled = (weights["nwts"] >= 2) if "nwts" in members else np.ones(len(weights), bool)
+    return weights[SPLIT_WEIGHT][filled].astype(np.float64)
 
 
 def join_weights(sel: dict, wt: dict) -> np.ndarray:
@@ -250,6 +278,14 @@ def load_sample(groups: dict[str, list[Path]], weight: str, reduce) -> dict:
                 sum_all_w += float(wt["w"].sum())
                 n_all += len(wt["w"])
             else:
+                split = split_weight_values(path)
+                if split.size and np.any(split != 1.0):
+                    raise CosmicError(
+                        f"{path.name} is a split sample: its events carry "
+                        f"{SPLIT_WEIGHT} weights other than 1 (e.g. "
+                        f"{split[split != 1.0][0]:g}), so counting each event "
+                        "once would overstate the rate; set the weight to "
+                        f"'{SPLIT_WEIGHT}'")
                 w = np.ones(len(sel["p"]))
             part = {k: np.asarray(sel[k]) for k in SAMPLE_KEYS}
             part.update(w=w, rate_w=w / lt["livetime_s"],

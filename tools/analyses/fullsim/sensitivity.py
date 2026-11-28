@@ -413,9 +413,18 @@ def cosmic_groups(params: dict, input_names: list[str]) -> dict[str, list[Path]]
     if cosmics.is_path_source(source):
         paths = cosmics.cosmic_paths(source)
     else:
-        paths = [path for dataset in find_cosmic_datasets(source, input_names)
-                 for path in resolve_inputs(dataset=dataset,
-                                            max_files=max_files).paths]
+        paths = []
+        for dataset in find_cosmic_datasets(source, input_names):
+            if max_files is None:
+                paths += resolve_inputs(dataset=dataset).paths
+                continue
+            # A name (a SAM definition) may hold several datasets: cap each
+            # of them by name, not the name's files as a whole, which would
+            # drop the datasets that sort last.
+            names, _ = dataset_file_names(dataset, catalog.CLIENT)
+            capped = cosmics.dataset_groups([Path(name) for name in names])
+            paths += resolve_inputs(entries=[
+                p.name for files in capped.values() for p in files[:max_files]]).paths
     groups = cosmics.dataset_groups(paths)
     return {dataset: files[:max_files] for dataset, files in groups.items()}
 

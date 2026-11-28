@@ -1262,7 +1262,11 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
      configuration are the same sample twice and are refused.
    - **Weights**: `cosmic_weight` names a member of the ntuples' `evtwt`
      struct (`FamilySplit` for a FamilySplitSource sample); copies of one
-     input event (event // 4000) count once in the error. Empty: unweighted.
+     input event (event // 4000) count once in the error. Empty: unweighted,
+     and refused on a file whose events carry FamilySplit weights other than
+     1 (counted once each, a split sample's rate would be ~100 times high).
+     With `cosmic_max_files`, a SAM definition holding several datasets is
+     capped per dataset.
    Each counted event stands for its weight x (on-spill time NPOT implies)
    / (its dataset's livetime). `cosmic_max_files` reads only the first
    files by name of each dataset. `cosmic_shape` `flat` (default) spreads
@@ -1320,8 +1324,9 @@ given as the inputs, with the score's selection (`reduce_data`, not a copy)
 and its cosmic rules (`fullsim/cosmics.py`): the events whose first track a
 cosmic made, in `p_window` (default 100,110 MeV/c, as [low, high), the
 range the score's flat rate is counted in) and the time window, each
-counting its event weight (`weight`, e.g. `FamilySplit`; empty: 1) over the
-livetime its dataset's ntuples store; datasets add. It takes the score's
+counting its event weight (`weight`, e.g. `FamilySplit`; empty: 1, refused
+on a split sample) over the livetime its dataset's ntuples store; datasets
+add. It takes the score's
 `cut_set`, thresholds, cuts, trigger paths and time window. No track in
 the windows is an error (the rate is unmeasured, not zero). Metrics:
 `cosmic_rate_per_s_per_mev`, `rate_rel_err`, `n_tracks`, `sum_w` (event
@@ -1726,7 +1731,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-374 tests, none of which start a mu2e job. Only one reaches SAM:
+376 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 find the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

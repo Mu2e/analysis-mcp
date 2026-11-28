@@ -10,6 +10,7 @@ covered by them as soon as it is added to registry.py.
 
 import contextlib
 import tempfile
+import types
 from dataclasses import replace
 import sys
 from pathlib import Path
@@ -7403,6 +7404,48 @@ def test_cosmic_rate_refuses_bad_parameters_and_no_track(tmp_dir):
 
 def test_cosmic_rate_is_listed():
     assert "cosmic_rate" in list_analyses().metadata["analyses"]
+
+
+
+def test_cosmic_sample_refuses_a_split_sample_counted_unweighted(tmp_dir):
+    """A split sample's copies carry FamilySplit weights: counted once each,
+    the rate would be ~100 times too high, so no weight is refused there."""
+    from tools.analyses.fullsim import cosmics
+    fa, fb = "nts.me.CosSplit.c1.001430_00000000.root", "nts.me.CosSplitDecay.c1.001430_00000000.root"
+    sel = {fa: _sel([(0, 1)]), fb: _sel([(0, 1)])}
+    with _patched(cosmics, split_weight_values=lambda path: np.array([0.195, 0.01])):
+        expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, "", {}, sel), "FamilySplit")
+    # weights of 1, or none filled, are an unweighted sample
+    for values in (np.ones(3), np.zeros(0)):
+        with _patched(cosmics, split_weight_values=lambda path, v=values: v):
+            s = _two_dataset_sample(tmp_dir, "", {}, sel)
+        assert np.allclose(s["w"], 1.0)
+
+
+def test_fullsim_cosmic_max_files_caps_each_dataset_of_a_sam_definition(tmp_dir):
+    """A SAM definition holding two streams: cosmic_max_files caps each
+    stream's files by name, so neither stream is dropped."""
+    main = _cosmic_dataset_files(tmp_dir, "CosSplit", 3)
+    decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 3)
+    by_name = {p.name: p for p in main + decay}
+    asked = {}
+
+    def dataset_file_names(dataset, client):
+        assert dataset == "me_cosmic_streams"
+        return sorted(by_name), "SAM"
+
+    def resolve_inputs(entries=None, dataset=None, max_files=None, client=None):
+        if dataset is not None:                     # the catalog's own cut, by name
+            entries = sorted(by_name)[:max_files]
+        asked["entries"] = list(entries)
+        return types.SimpleNamespace(paths=[by_name[e] for e in entries])
+    read, reduce = _reduce_by_file({})
+    with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce,
+                  dataset_file_names=dataset_file_names, resolve_inputs=resolve_inputs):
+        cosmic = fs_sens.measure_cosmics(
+            _cosmic_params("me_cosmic_streams", cosmic_max_files=2), *COSMIC_ARGS)
+    assert len(cosmic["datasets"]) == 2 and cosmic["n_files"] == 4
+    assert sorted(asked["entries"]) == sorted(p.name for p in main[:2] + decay[:2])
 
 
 
