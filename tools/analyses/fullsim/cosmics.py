@@ -81,6 +81,91 @@ class CosmicError(RuntimeError):
     """The cosmic sample cannot be used, worded for the caller."""
 
 
+# --- datasets and their stored livetime ---------------------------------------
+
+# Per-subrun records of an EventNtuple file: run and subrun numbers and the
+# cosmic livetime the job stored for that subrun.
+SUBRUN_TREE = "EventNtuple/subrunNtuple"
+LIVETIME_LEAF = "cosmicLivetime"
+# Samples made before this Offline fix (52ff4a0d) store a livetime that is
+# too low: zero, or about 22% low for the official MDC2025be cosmic mixes.
+LIVETIME_FIX = "the Offline fix of 2026-08-24"
+
+
+def dataset_groups(paths: list[Path]) -> dict[str, list[Path]]:
+    """The files grouped by dataset (the file name without its sequencer),
+    each group sorted by name, the datasets sorted. A dataset is one part of
+    the cosmic flux with its own livetime: different datasets add their
+    rates, so two that differ only in configuration (the same sample twice)
+    are refused, as is a file whose name says no dataset."""
+    groups: dict[str, list[Path]] = {}
+    for path in paths:
+        dataset = dataset_of(Path(path).name)
+        if dataset is None:
+            raise CosmicError(
+                f"{Path(path).name} is not a Mu2e file name (tier.owner."
+                "description.configuration.sequencer.format), so the cosmic "
+                "sample it belongs to is unknown: each dataset is counted "
+                "against its own livetime")
+        groups.setdefault(dataset, []).append(Path(path))
+    seen: dict[tuple, str] = {}
+    for dataset in sorted(groups):
+        tier, owner, description, _configuration, fmt = dataset.split(".")
+        other = seen.setdefault((tier, owner, description, fmt), dataset)
+        if other != dataset:
+            raise CosmicError(
+                f"{other} and {dataset} differ only in configuration: the same "
+                "sample twice, whose rates would be added as if they were "
+                "different parts of the cosmic flux; pass one of them")
+    return {d: sorted(groups[d], key=lambda p: p.name) for d in sorted(groups)}
+
+
+def read_livetime(paths: list[Path]) -> dict:
+    """The livetime of one dataset's files: the cosmicLivetime the ntuples
+    store per subrun, summed over the subruns read. A subrun listed twice,
+    a file storing none, or a stored value that is not a positive number is
+    refused, naming the file."""
+    import uproot
+
+    first_file: dict[tuple[int, int], Path] = {}
+    total = 0.0
+    for path in paths:
+        try:
+            rootfile = uproot.open(path)
+        except Exception as exc:
+            raise CosmicError(f"{path}: cannot be opened as a ROOT file ({exc})")
+        with rootfile:
+            try:
+                tree = rootfile[SUBRUN_TREE]
+            except KeyError:
+                tree = None
+            leaves = ({k.rsplit("/", 1)[-1] for k in tree.keys()}
+                      if tree is not None else set())
+            if LIVETIME_LEAF not in leaves:
+                raise CosmicError(
+                    f"{path.name}: no stored cosmic livetime ({SUBRUN_TREE} "
+                    f"{LIVETIME_LEAF}); ntuples older than EventNtuple 6.17 "
+                    "have none")
+            cols = tree.arrays(["run", "subrun", LIVETIME_LEAF], library="np")
+        livetime = cols[LIVETIME_LEAF].astype(np.float64)
+        bad = ~np.isfinite(livetime) | (livetime <= 0)
+        if bad.any():
+            raise CosmicError(
+                f"{path.name}: subrun {int(cols['subrun'][bad][0])} stores a "
+                f"cosmic livetime of {livetime[bad][0]:g} s; samples made "
+                f"before {LIVETIME_FIX} store a wrong one")
+        for key in zip(cols["run"].tolist(), cols["subrun"].tolist()):
+            if key in first_file:
+                raise CosmicError(
+                    f"run {key[0]} subrun {key[1]} is listed twice (in "
+                    f"{first_file[key].name} and {path.name}): its livetime "
+                    "would be counted twice. Pass each file once (a recovery "
+                    "output next to the original?)")
+            first_file[key] = path
+        total += float(livetime.sum())
+    return {"livetime_s": total, "n_subruns": len(first_file)}
+
+
 def is_path_source(source: str) -> bool:
     """Whether cosmic_source names files on disk rather than a dataset:
     a path has a '/', which no SAM dataset name does."""

@@ -7087,6 +7087,113 @@ def test_fullsim_tuned_trkpid_stays_closed_against_cosmic_muons():
     assert np.isfinite(lo) and lo > 0.3, result.cuts["trkpid"]
 
 
+# --- cosmics: datasets, stored livetime, weights ------------------------------
+
+def expect_cosmic_error(call, needle):
+    """call() must raise a CosmicError whose text contains `needle`."""
+    from tools.analyses.fullsim import cosmics
+    try:
+        call()
+    except cosmics.CosmicError as exc:
+        assert needle in str(exc), f"{needle!r} not in: {exc}"
+    else:
+        raise AssertionError(f"no CosmicError (expected one naming {needle!r})")
+
+
+def _write_cosmic_ntuple(path, subruns, livetime=114.4, events=None):
+    """A cosmic EventNtuple file: EventNtuple/subrunNtuple with run 1430, the
+    subruns given and their stored cosmicLivetime (one value for all, a list
+    of one per subrun, or None for no such leaf), and, given events as
+    (subrun, event) pairs, EventNtuple/ntuple with run, subrun and event."""
+    import uproot
+    cols = {"run": np.full(len(subruns), 1430, np.int32),
+            "subrun": np.array(subruns, np.int32)}
+    if livetime is not None:
+        cols["cosmicLivetime"] = np.broadcast_to(
+            np.asarray(livetime, np.float32), (len(subruns),)).copy()
+    with uproot.recreate(path) as f:
+        f.mktree("EventNtuple/subrunNtuple",
+                 {k: v.dtype for k, v in cols.items()}).extend(cols)
+        if events is not None:
+            ev = np.array(events, np.int32).reshape(-1, 2)
+            f.mktree("EventNtuple/ntuple", {"run": np.int32, "subrun": np.int32,
+                                            "event": np.int32}).extend(
+                {"run": np.full(len(ev), 1430, np.int32),
+                 "subrun": ev[:, 0].copy(), "event": ev[:, 1].copy()})
+
+
+def test_cosmic_datasets_group_files_by_name(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    d = Path(tmp_dir)
+    main = [d / f"nts.me.CosSplit.c1.001430_0000000{i}.root" for i in (1, 0)]
+    decay = [d / "nts.me.CosSplitDecay.c1.001430_00000000.root"]
+    groups = cosmics.dataset_groups(main + decay)
+    assert list(groups) == ["nts.me.CosSplit.c1.root", "nts.me.CosSplitDecay.c1.root"]
+    assert groups["nts.me.CosSplit.c1.root"] == sorted(main)
+    assert groups["nts.me.CosSplitDecay.c1.root"] == decay
+    # not a Mu2e file name: its dataset is unknown
+    expect_cosmic_error(lambda: cosmics.dataset_groups([d / "cos.root"]), "cos.root")
+
+
+def test_cosmic_same_sample_twice_is_refused(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    d = Path(tmp_dir)
+    two = [d / "nts.me.CosSplit.c1.001430_00000000.root",
+           d / "nts.me.CosSplit.c2.001430_00000000.root"]
+    expect_cosmic_error(lambda: cosmics.dataset_groups(two), "same sample")
+
+
+def test_cosmic_livetime_sums_stored_subruns(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    a, b = (Path(tmp_dir) / f"nts.me.Cos.c.001430_0000000{i}.root" for i in (0, 1))
+    _write_cosmic_ntuple(a, [0, 1], livetime=114.4)
+    _write_cosmic_ntuple(b, [2], livetime=4.584)
+    lt = cosmics.read_livetime([a, b])
+    assert lt["n_subruns"] == 3
+    assert np.isclose(lt["livetime_s"], 2 * 114.4 + 4.584, rtol=1e-6)
+
+
+def test_cosmic_livetime_refuses_repeats_and_missing(tmp_dir):
+    import uproot
+    from tools.analyses.fullsim import cosmics
+    a, b, c, e = (Path(tmp_dir) / f"nts.me.Cos.c.001430_0000000{i}.root" for i in range(4))
+    _write_cosmic_ntuple(a, [0, 1])
+    _write_cosmic_ntuple(b, [1, 2])                 # subrun 1 again
+    expect_cosmic_error(lambda: cosmics.read_livetime([a, b]), b.name)
+    _write_cosmic_ntuple(c, [5], livetime=None)     # no cosmicLivetime leaf
+    expect_cosmic_error(lambda: cosmics.read_livetime([a, c]), "no stored cosmic livetime")
+    expect_cosmic_error(lambda: cosmics.read_livetime([a, c]), c.name)
+    with uproot.recreate(e) as f:                    # no subrunNtuple at all
+        f.mktree("EventNtuple/ntuple", {"event": np.int32}).extend(
+            {"event": np.zeros(1, np.int32)})
+    expect_cosmic_error(lambda: cosmics.read_livetime([e]), e.name)
+
+
+def test_cosmic_livetime_refuses_a_non_positive_subrun(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    for i, bad in enumerate((0.0, -1.0, float("nan"))):
+        path = Path(tmp_dir) / f"nts.me.Cos.c.001430_0000001{i}.root"
+        _write_cosmic_ntuple(path, [0, 1], livetime=[114.4, bad])
+        expect_cosmic_error(lambda: cosmics.read_livetime([path]), path.name)
+        expect_cosmic_error(lambda: cosmics.read_livetime([path]), "2026-08-24")
+
+
+def test_cosmic_datasets_may_share_subrun_numbers(tmp_dir):
+    """The split main and decay streams both number their subruns from 0:
+    each dataset's livetime is read on its own, so nothing is refused."""
+    from tools.analyses.fullsim import cosmics
+    d = Path(tmp_dir)
+    main = d / "nts.me.CosSplit.c1.001430_00000000.root"
+    decay = d / "nts.me.CosSplitDecay.c1.001430_00000000.root"
+    _write_cosmic_ntuple(main, [0, 1], livetime=114.4)
+    _write_cosmic_ntuple(decay, [0, 1], livetime=114.8)
+    groups = cosmics.dataset_groups([main, decay])
+    lts = {name: cosmics.read_livetime(paths) for name, paths in groups.items()}
+    assert [lt["n_subruns"] for lt in lts.values()] == [2, 2]
+    assert np.isclose(lts["nts.me.CosSplitDecay.c1.root"]["livetime_s"], 229.6, rtol=1e-6)
+
+
+
 def main() -> int:
     import tempfile
     import traceback
