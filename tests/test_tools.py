@@ -7317,6 +7317,93 @@ def test_cosmic_sample_refuses_a_bad_weight(tmp_dir):
 
 
 
+# A track a CRY cosmic made (generator code 38).
+COSMIC_SIMS = ((0, 38, 10.0),)
+
+
+def _cosmic_rate_run(tmp_dir, files, params, weights=None):
+    """cosmic_rate.run over files {name: (subruns, livetime, events)} written
+    with _write_cosmic_ntuple: the EventNtuple reads are replaced by
+    _eventntuple(events) (run 1, subrun 0, event i), the selection and the
+    count are the real ones; weights, by file name, replace the evtwt read."""
+    from tools.analyses import cosmic_rate as cr
+    from tools.analyses.fullsim import cosmics
+    from tools.spec import RunContext
+    d = Path(tmp_dir) / "cosmics"
+    d.mkdir(exist_ok=True)
+    paths = []
+    for name, (subruns, livetime, _events) in files.items():
+        _write_cosmic_ntuple(d / name, subruns, livetime=livetime)
+        paths.append(d / name)
+    events = {name: f[2] for name, f in files.items()}
+    with _patched(cr, read_eventntuple=lambda p, triggers=DEFAULT_TRIGGERS:
+                  _eventntuple(events[Path(p).name])), \
+            _patched(cosmics, read_event_weights=lambda p, member: weights[Path(p).name]):
+        full = cr.SPEC.resolve_params(params)
+        return cr.run(RunContext(input_paths=paths, outdir=Path(tmp_dir) / "out",
+                                 params=full, timeout_s=60))
+
+
+def test_cosmic_rate_counts_cosmics_like_the_score(tmp_dir):
+    cosmic = dict(sims=COSMIC_SIMS)
+    events = [{"tracks": [_track(**cosmic)]},                           # 104 MeV/c, 900 ns: counts
+              {"tracks": [_track(segs=[_seg(0), _seg(0), _seg(1), _seg(100), _seg(104)],
+                                 **cosmic)]},                           # two front segments
+              {"tracks": [_track(segs=[_seg(0, time=300.0), _seg(1), _seg(100), _seg(104)],
+                                 **cosmic)]},                           # before the window
+              {"tracks": [_track(pid=0.1, **cosmic)]},                  # fails PID
+              {"tracks": [_track()]}]                                   # passes, a CE: not a cosmic
+    out = _cosmic_rate_run(tmp_dir, {"nts.me.CosSplit.c.001430_00000000.root":
+                                     ([0], 100.0, events)}, {})
+    assert out.error is None, out.error
+    m = out.metrics
+    assert m["n_tracks"] == 1 and m["n_events"] == 5 and m["n_files"] == 1
+    assert m["n_datasets"] == 1 and m["n_subruns"] == 1 and np.isclose(m["livetime_s"], 100.0)
+    assert np.isclose(m["cosmic_rate_per_s_per_mev"], 1.0 / 100.0 / 10.0)
+    assert np.isclose(m["sum_w"], 1.0) and np.isclose(m["n_eff"], 1.0)
+
+
+def test_cosmic_rate_adds_two_weighted_datasets(tmp_dir):
+    main, decay = ("nts.me.CosSplit.c.001430_00000000.root",
+                   "nts.me.CosSplitDecay.c.001430_00000000.root")
+    two = [{"tracks": [_track(sims=COSMIC_SIMS)]}] * 2
+    weights = {main: {"run": np.array([1, 1]), "subrun": np.array([0, 0]),
+                      "event": np.array([0, 1]), "w": np.array([0.01, 0.8])},
+               decay: {"run": np.array([1]), "subrun": np.array([0]),
+                       "event": np.array([0]), "w": np.array([0.1])}}
+    out = _cosmic_rate_run(tmp_dir, {main: ([0, 1], 100.0, two),
+                                     decay: ([0], 10.0, two[:1])},
+                           {"weight": "FamilySplit"}, weights=weights)
+    assert out.error is None, out.error
+    m = out.metrics
+    rate_main, rate_decay = 0.81 / 200.0 / 10.0, 0.1 / 10.0 / 10.0
+    assert np.isclose(m["cosmic_rate_per_s_per_mev"], rate_main + rate_decay)
+    assert m["n_datasets"] == 2 and np.isclose(m["livetime_s"], 210.0) and m["n_subruns"] == 3
+    assert np.isclose(m["sum_w"], 0.91) and m["n_tracks"] == 3
+    per = out.extra["datasets"]
+    assert np.isclose(per["nts.me.CosSplit.c.root"]["rate_per_s_per_mev"], rate_main)
+    assert np.isclose(per["nts.me.CosSplitDecay.c.root"]["rate_per_s_per_mev"], rate_decay)
+    # main's two events are copies of one input event (event // 4000)
+    g_main, g_decay = 0.81 / 200.0, 0.1 / 10.0
+    assert np.isclose(m["n_eff"], (g_main + g_decay) ** 2 / (g_main ** 2 + g_decay ** 2))
+    assert np.isclose(m["max_weight_share"], g_decay / (g_main + g_decay))
+
+
+def test_cosmic_rate_refuses_bad_parameters_and_no_track(tmp_dir):
+    files = {"nts.me.CosSplit.c.001430_00000000.root":
+             ([0], 100.0, [{"tracks": [_track(sims=COSMIC_SIMS)]}])}
+    for window in ("110,100", "100,inf", "105"):
+        bad = _cosmic_rate_run(tmp_dir, files, {"p_window": window})
+        assert bad.error and "p_window" in bad.error, (window, bad.error)
+    none = _cosmic_rate_run(tmp_dir, files, {"time_window": "1000,1650"})
+    assert none.error and "unmeasured" in none.error, none.error
+
+
+def test_cosmic_rate_is_listed():
+    assert "cosmic_rate" in list_analyses().metadata["analyses"]
+
+
+
 def main() -> int:
     import tempfile
     import traceback
