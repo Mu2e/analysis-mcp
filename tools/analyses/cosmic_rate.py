@@ -6,14 +6,14 @@ sample of its own or as a flat rate per second per MeV/c
 measures that rate from cosmic EventNtuple files given as its inputs, the
 way the score measures its own (fullsim.cosmics): the same selection
 (fullsim.sensitivity's reduce_file and selection_settings, never a copy),
-the events whose first track
-a cosmic made, in a momentum and a time window, each counting its event
-weight over the livetime its dataset's ntuples store. Datasets (file names
-without their sequencer) are parts of the cosmic flux and their rates add:
-a split sample's main and decay streams go in together.
+the events whose first track a cosmic made, in a momentum and a time
+window, each counting its event weight (the FamilySplit weight where its
+file stores one, else 1) over the livetime its dataset's ntuples store.
+Datasets (file names without their sequencer) are parts of the cosmic flux
+and their rates add: a split sample's main and decay streams go in
+together.
 """
 
-import dataclasses
 import math
 
 from ..spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
@@ -46,10 +46,9 @@ def run(context: RunContext) -> RunOutcome:
             raise cosmics.CosmicError(
                 f"p_window {params['p_window']!r} must be finite: the rate is "
                 "per MeV/c of it")
-        weight = params["weight"].strip()
-        extra.update(sel, p_window=[p_lo, p_hi], weight=weight)
+        extra.update(sel, p_window=[p_lo, p_hi])
         groups = cosmics.dataset_groups(list(context.input_paths))
-        sample = cosmics.load_sample(groups, weight, lambda path: reduce_file(
+        sample = cosmics.load_sample(groups, lambda path: reduce_file(
             path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
             sel["trigger_paths"], sel["cut_set"]))
         ev = sample["ev"]
@@ -71,7 +70,8 @@ def run(context: RunContext) -> RunOutcome:
         mine = inside & (sample["dataset_index"] == index)
         extra["datasets"][name] = {
             "livetime_s": ds["livetime_s"], "n_subruns": ds["n_subruns"],
-            "n_files": ds["n_files"], "n_tracks": int(mine.sum()),
+            "n_files": ds["n_files"], "n_split_files": ds["n_split_files"],
+            "n_tracks": int(mine.sum()),
             "rate_per_s_per_mev": float(sample["rate_w"][mine].sum()) / width}
     metrics = {
         "cosmic_rate_per_s_per_mev": summary["sum_w"] / width,
@@ -110,7 +110,8 @@ SPEC = AnalysisSpec(
         "fullsim_sensitivity's own CE-like cuts (its selection, not a copy), "
         "measured from cosmic EventNtuple files: the events whose first track "
         "a cosmic made, in p_window and the time window, each counting its "
-        "event weight (optional) over the livetime its dataset's ntuples "
+        "event weight (the FamilySplit weight where its file stores one, "
+        "else 1) over the livetime its dataset's ntuples "
         "store; datasets (e.g. a split sample's main and decay streams) add "
         "their rates. Feeds fullsim_sensitivity's cosmic_rate_per_s_per_mev "
         "with cosmic_source 'rate'."
@@ -133,13 +134,12 @@ SPEC = AnalysisSpec(
                         "fullsim_sensitivity's flat cosmic rate is counted in.",
             default="{:g},{:g}".format(*cosmics.COSMIC_FLAT_RANGE), kind="text",
         ),
-        dataclasses.replace(_SCORE_PARAMS["cosmic_weight"], name="weight"),
     ),
     input_hint=(
         f"Cosmic EventNtuple file(s) (nts.*.root with {TREE_PATH} and "
         f"{cosmics.SUBRUN_TREE}, made after {cosmics.LIVETIME_FIX}), e.g. a "
         "design point's split cosmic ntuples, main and "
-        "decay streams together, with weight='FamilySplit'. File names must "
+        "decay streams together. File names must "
         "be Mu2e file names: each dataset is one part of the cosmic flux."
     ),
     run=run,

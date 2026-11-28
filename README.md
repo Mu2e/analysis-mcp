@@ -1260,13 +1260,12 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
      and the datasets' rates add, so a split sample's main and decay
      streams go in together. Two datasets that differ only in
      configuration are the same sample twice and are refused.
-   - **Weights**: `cosmic_weight` names a member of the ntuples' `evtwt`
-     struct (`FamilySplit` for a FamilySplitSource sample); copies of one
-     input event (event // 4000) count once in the error. Empty: unweighted,
-     and refused on a file whose events carry FamilySplit weights other than
-     1 (counted once each, a split sample's rate would be ~100 times high).
-     With `cosmic_max_files`, a SAM definition holding several datasets is
-     capped per dataset.
+   - **Weights**: an event's weight is the `FamilySplit` weight where its
+     file stores one (a FamilySplitSource split sample, whose copies of one
+     input event, event // 4000, count once in the error), else 1. The file
+     decides; there is no setting. A stored weight that is not a positive
+     number is refused. With `cosmic_max_files`, a SAM definition holding
+     several datasets is capped per dataset.
    Each counted event stands for its weight x (on-spill time NPOT implies)
    / (its dataset's livetime). `cosmic_max_files` reads only the first
    files by name of each dataset. `cosmic_shape` `flat` (default) spreads
@@ -1278,9 +1277,9 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
    `rate` keeps the old model, flat at `cosmic_rate_per_s_per_mev` over the
    on-spill time, as `approx_ce_sensitivity` has it (`cosmic_rate` measures
    such a rate); `cosmic_rate_per_s_per_mev` is refused unless at its
-   default when the cosmics are measured, and `cosmic_weight` with `rate`.
-   Settings that cannot work (a missing path, a weight or a rate with the
-   wrong source) are refused before any file is read. The files read are
+   default when the cosmics are measured.
+   Settings that cannot work (a missing path, a rate with a measured
+   source) are refused before any file is read. The files read are
    listed in `cosmic_sample.files`. This is the fixed-cut result; `cut_mode`
    `optimize` tunes against the same cosmic sample's tracks, read in the
    same pass and weighted the same way (`opt_cosmic_livetime_s`), so it
@@ -1328,9 +1327,8 @@ given as the inputs, with the score's selection (`reduce_file`, not a copy)
 and its cosmic rules (`fullsim/cosmics.py`): the events whose first track a
 cosmic made, in `p_window` (default 100,110 MeV/c, as [low, high), the
 range the score's flat rate is counted in) and the time window, each
-counting its event weight (`weight`, e.g. `FamilySplit`; empty: 1, refused
-on a split sample) over the livetime its dataset's ntuples store; datasets
-add. It takes the score's
+counting its event weight (the `FamilySplit` weight where its file stores
+one, else 1) over the livetime its dataset's ntuples store; datasets add. It takes the score's
 `cut_set`, thresholds, cuts, trigger paths and time window. No track in
 the windows is an error (the rate is unmeasured, not zero). Metrics:
 `cosmic_rate_per_s_per_mev`, `rate_rel_err`, `n_tracks`, `sum_w` (event

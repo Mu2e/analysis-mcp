@@ -3440,7 +3440,7 @@ COSMIC_ARGS = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
 
 def _cosmic_params(source, **over):
     return {"cosmic_source": str(source), "cosmic_shape": "flat",
-            "cosmic_max_files": 0, "cosmic_weight": "",
+            "cosmic_max_files": 0,
             "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV, **over}
 
 
@@ -3497,8 +3497,7 @@ def test_fullsim_two_weighted_datasets_add(tmp_dir):
     decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 1, livetime=10.0)
     read, reduce = _reduce_by_file({main[0].name: _sel([(0, 1), (0, 2)], [0.5, 0.5]),
                                     decay[0].name: _sel([(0, 1)], [0.1])})
-    params = _cosmic_params(f"{main[0]},{decay[0]}", cosmic_shape="measured",
-                            cosmic_weight="FamilySplit")
+    params = _cosmic_params(f"{main[0]},{decay[0]}", cosmic_shape="measured")
     args = COSMIC_ARGS[:4] + (1000.0,) + COSMIC_ARGS[5:]
     with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce):
         cosmic = fs_sens.measure_cosmics(params, *args)
@@ -3525,16 +3524,17 @@ def test_fullsim_cosmic_max_files_caps_each_dataset(tmp_dir):
 def test_fullsim_optimize_refuses_weighted_or_several_cosmic_datasets(tmp_dir):
     main = _cosmic_dataset_files(tmp_dir, "CosSplit", 1)
     decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 1)
-    read, reduce = _reduce_by_file({})
-    for source, weight in ((f"{main[0]},{decay[0]}", ""), (str(main[0]), "FamilySplit")):
+    # two datasets; one dataset whose file stores FamilySplit weights
+    for source, evs in ((f"{main[0]},{decay[0]}", {}),
+                        (str(main[0]), {main[0].name: _sel([(0, 1)], [0.5])})):
+        read, reduce = _reduce_by_file(evs)
         with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce):
             try:
-                fs_sens.measure_cosmics(_cosmic_params(source, cosmic_weight=weight),
-                                        *COSMIC_ARGS, presel=())
+                fs_sens.measure_cosmics(_cosmic_params(source), *COSMIC_ARGS, presel=())
             except fs_sens.FullsimError as exc:
                 assert "one unweighted cosmic dataset" in str(exc), exc
             else:
-                raise AssertionError(f"optimize accepted {source} {weight!r}")
+                raise AssertionError(f"optimize accepted {source}")
 
 
 def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
@@ -3551,11 +3551,11 @@ def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
 
     def fake(params, names, active, triggers, time_window, onspill, tq, tp, cut_set,
              presel=None):
-        return {"n_files": 1, "files": ["toy.root"], "weight_name": "",
+        return {"n_files": 1, "files": ["toy.root"],
                 "livetime": 1.0, "unit": onspill, "n_eff": 1.0, "rate_rel_err": 1.0,
                 "datasets": {"toy.cosmics": {"n_files": 1, "n_subruns": 1,
                                              "livetime_s": 1.0, "n_events": 1,
-                                             "mean_w": 1.0}},
+                                             "n_split_files": 0, "mean_w": 1.0}},
                 "n_counted": 1, "n_flat_range": 1, "upper_limit": False, "shape": "flat",
                 "ev": {"n_events": 1, "origin": np.zeros(0), "p": np.zeros(0),
                        "t": np.zeros(0)},
@@ -3587,7 +3587,6 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
                 ({"cosmic_source": f"{tmp_dir}/missing.root"}, "does not exist"),
                 ({"cosmic_rate_per_s_per_mev": 1e-6}, "only with cosmic_source 'rate'"),
                 ({"cosmic_source": "rate,toy.cosmics"}, "alone"),
-                ({"cosmic_source": "rate", "cosmic_weight": "FamilySplit"}, "cosmic_weight"),
                 ({"cosmic_shape": "smooth"}, "cosmic_shape")):
             r = run_analysis(analysis="fullsim_sensitivity", data_file=str(d / "nts.a.root"),
                              output_dir=tmp_dir, parameters={**base, **params})
@@ -6813,11 +6812,11 @@ def test_fullsim_optimize_mode_runs_and_fixed_mode_reports_minus_one(tmp_dir):
              presel=None):
         seen["presel"] = presel
         lt = fake.livetime
-        return {"n_files": 1, "files": ["toy.root"], "weight_name": "",
+        return {"n_files": 1, "files": ["toy.root"],
                 "livetime": lt, "unit": onspill / lt, "n_eff": 5.0, "rate_rel_err": 0.45,
                 "datasets": {"toy.cosmics": {"n_files": 1, "n_subruns": 1,
                                              "livetime_s": lt, "n_events": 400,
-                                             "mean_w": 1.0}},
+                                             "n_split_files": 0, "mean_w": 1.0}},
                 "n_counted": 5, "n_flat_range": 5,
                 "upper_limit": 0.0, "shape": "flat",
                 "ev": {"n_events": 400, "origin": np.zeros(0), "p": np.zeros(0),
@@ -7009,9 +7008,9 @@ def test_cosmic_livetime_refuses_a_non_positive_subrun(tmp_dir):
         expect_cosmic_error(lambda: cosmics.read_livetime([path]), path.name, "2026-08-24")
 
 
-def _sel(subrun_events, weights=None, name="FamilySplit"):
+def _sel(subrun_events, weights=None):
     """reduce_data-like output for selected cosmic events (subrun, event).
-    weights: the stored weight `name` of every event of the file, the
+    weights: the stored FamilySplit weight of every event of the file, the
     selected ones first; none stored without it."""
     from tools.analyses.fullsim.eventntuple import ORIGIN_COSMIC
     se = np.array(subrun_events, np.int64).reshape(-1, 2)
@@ -7020,7 +7019,8 @@ def _sel(subrun_events, weights=None, name="FamilySplit"):
             "origin": np.full(n, ORIGIN_COSMIC), "run": np.full(n, 1430),
             "subrun": se[:, 0], "event": se[:, 1], "n_events": n + 1,
             "row": np.arange(n),
-            "weights": {} if weights is None else {name: np.array(weights, np.float64)}}
+            "weights": ({} if weights is None
+                        else {"FamilySplit": np.array(weights, np.float64)})}
 
 
 # One file of each of two datasets, both holding subrun 0 (the split main
@@ -7029,13 +7029,13 @@ STREAM_A = "nts.me.CosSplit.c1.001430_00000000.root"
 STREAM_B = "nts.me.CosSplitDecay.c1.001430_00000000.root"
 
 
-def _two_dataset_sample(tmp_dir, weight, sel_by_file):
+def _two_dataset_sample(tmp_dir, sel_by_file):
     """load_sample over STREAM_A (100 s) and STREAM_B (10 s)."""
     from tools.analyses.fullsim import cosmics
     paths = [Path(tmp_dir) / name for name in (STREAM_A, STREAM_B)]
     for path, livetime in zip(paths, (100.0, 10.0)):
         _write_cosmic_ntuple(path, [0], livetime=livetime)
-    return cosmics.load_sample(cosmics.dataset_groups(paths), weight,
+    return cosmics.load_sample(cosmics.dataset_groups(paths),
                                lambda path: sel_by_file[path.name])
 
 
@@ -7045,50 +7045,47 @@ def test_cosmic_sample_weights_each_event_by_its_datasets_livetime(tmp_dir):
     # B: the same event numbers, another dataset
     sel = {STREAM_A: _sel([(0, 4001), (0, 4002)], [0.5, 0.25, 0.375]),
            STREAM_B: _sel([(0, 4001)], [0.1])}
-    s = _two_dataset_sample(tmp_dir, "FamilySplit", sel)
+    s = _two_dataset_sample(tmp_dir, sel)
     assert np.allclose(s["w"], [0.5, 0.25, 0.1])
     assert np.allclose(s["rate_w"], [0.005, 0.0025, 0.01])
     assert s["group"][0] == s["group"][1] != s["group"][2]
     assert list(s["datasets"]) == [A, B] and list(s["dataset_index"]) == [0, 0, 1]
     assert s["datasets"][A]["livetime_s"] == 100.0 and s["datasets"][B]["n_subruns"] == 1
-    assert s["datasets"][A]["n_files"] == 1
+    assert s["datasets"][A]["n_files"] == 1 and s["datasets"][A]["n_split_files"] == 1
     assert np.isclose(s["datasets"][A]["mean_w"], 0.375)
     assert np.isclose(s["datasets"][B]["mean_w"], 0.1)
     assert s["ev"]["n_events"] == 3 + 2 and len(s["ev"]["p"]) == 3
-    # only FamilySplit copies share an input event: another weight groups none
+    # another stored weight is no split: each event counts 1, on its own
     other = {name: dict(ev, weights={"PBIWeight": ev["weights"]["FamilySplit"]})
              for name, ev in sel.items()}
-    assert len(set(_two_dataset_sample(tmp_dir, "PBIWeight", other)["group"].tolist())) == 3
+    plain = _two_dataset_sample(tmp_dir, other)
+    assert np.allclose(plain["w"], 1.0) and len(set(plain["group"].tolist())) == 3
 
 
 def test_cosmic_sample_unweighted_counts_one_per_event(tmp_dir):
-    s = _two_dataset_sample(tmp_dir, "", {STREAM_A: _sel([(0, 4001), (0, 4002)]),
-                                          STREAM_B: _sel([(0, 4001)])})
+    s = _two_dataset_sample(tmp_dir, {STREAM_A: _sel([(0, 4001), (0, 4002)]),
+                                      STREAM_B: _sel([(0, 4001)])})
     assert np.allclose(s["w"], 1.0) and len(set(s["group"].tolist())) == 3
     assert np.allclose(s["rate_w"], [0.01, 0.01, 0.1])
     assert all(ds["mean_w"] == 1.0 for ds in s["datasets"].values())
 
 
-def test_cosmic_sample_refuses_a_weight_the_file_lacks_or_a_bad_one(tmp_dir):
-    sel = {STREAM_A: _sel([(0, 1)], [0.5]), STREAM_B: _sel([(0, 1)])}
-    expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, "FamilySplit", sel),
-                        STREAM_B, "none")
-    expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, "PBIWeight", sel),
-                        STREAM_A, "FamilySplit")
+def test_cosmic_sample_refuses_a_bad_weight(tmp_dir):
     for bad in (0.0, -0.5, float("nan")):
         sel = {STREAM_A: _sel([(0, 1)], [bad]), STREAM_B: _sel([(0, 1)], [0.1])}
-        expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, "FamilySplit", sel),
-                            "finite positive")
+        expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, sel),
+                            STREAM_A, "finite positive")
 
 
-def test_cosmic_sample_refuses_a_split_sample_counted_unweighted(tmp_dir):
-    """A split sample's copies carry FamilySplit weights: counted once each,
-    the rate would be ~100 times too high, so no weight is refused there."""
-    split = {STREAM_A: _sel([(0, 1)], [0.195, 0.01]), STREAM_B: _sel([(0, 1)])}
-    expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, "", split), "FamilySplit")
-    # weights of 1, or none stored, are an unweighted sample
-    ones = {STREAM_A: _sel([(0, 1)], [1.0, 1.0]), STREAM_B: _sel([(0, 1)])}
-    assert np.allclose(_two_dataset_sample(tmp_dir, "", ones)["w"], 1.0)
+def test_cosmic_split_and_unsplit_datasets_add(tmp_dir):
+    """The file decides: a dataset storing FamilySplit weights counts them,
+    one storing none counts 1 per event."""
+    s = _two_dataset_sample(tmp_dir, {STREAM_A: _sel([(0, 1)], [0.195, 0.01]),
+                                      STREAM_B: _sel([(0, 1)])})
+    assert np.allclose(s["w"], [0.195, 1.0]) and np.allclose(s["rate_w"], [0.00195, 0.1])
+    split, plain = s["datasets"].values()
+    assert split["n_split_files"] == 1 and plain["n_split_files"] == 0
+    assert np.isclose(split["mean_w"], 0.1025) and plain["mean_w"] == 1.0
 
 
 def test_cosmic_copies_of_one_event_count_once_in_the_error():
@@ -7159,8 +7156,7 @@ def test_cosmic_rate_adds_two_weighted_datasets(tmp_dir):
                    "nts.me.CosSplitDecay.c.001430_00000000.root")
     two = [_split_cosmic(0.01, PBIWeight=1.0), _split_cosmic(0.8, PBIWeight=1.0)]
     out = _cosmic_rate_run(tmp_dir, {main: ([0, 1], 100.0, two),
-                                     decay: ([0], 10.0, [_split_cosmic(0.1)])},
-                           {"weight": "FamilySplit"})
+                                     decay: ([0], 10.0, [_split_cosmic(0.1)])}, {})
     assert out.error is None, out.error
     m = out.metrics
     rate_main, rate_decay = 0.81 / 200.0 / 10.0, 0.1 / 10.0 / 10.0
@@ -7191,15 +7187,17 @@ def test_cosmic_rate_is_listed():
 
 
 
-def test_cosmic_rate_refuses_a_split_sample_counted_unweighted(tmp_dir):
-    """Whatever other weights the file stores: FamilySplit alone (nwts 1) or
-    after PBIWeight (nwts 2)."""
+def test_cosmic_rate_weights_a_split_sample_by_itself(tmp_dir):
+    """A file storing FamilySplit weights is counted with them, whatever
+    other weights it stores: FamilySplit alone (nwts 1) or after PBIWeight
+    (nwts 2)."""
     name = "nts.me.CosSplit.c.001430_00000000.root"
     for event in (_split_cosmic(0.195), _split_cosmic(0.195, PBIWeight=1.0)):
         out = _cosmic_rate_run(tmp_dir, {name: ([0], 100.0, [event])}, {})
-        assert out.error and "split sample" in out.error, out.error
-    whole = _cosmic_rate_run(tmp_dir, {name: ([0], 100.0, [_split_cosmic(1.0)])}, {})
-    assert whole.error is None and whole.metrics["sum_w"] == 1.0, whole.error
+        assert out.error is None, out.error
+        assert np.isclose(out.metrics["sum_w"], 0.195)
+        assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], 0.195 / 100.0 / 10.0)
+        assert out.extra["datasets"]["nts.me.CosSplit.c.root"]["n_split_files"] == 1
 
 
 def test_fullsim_cosmic_max_files_caps_each_dataset_of_a_sam_definition(tmp_dir):

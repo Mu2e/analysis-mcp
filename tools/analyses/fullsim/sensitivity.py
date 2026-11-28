@@ -381,13 +381,7 @@ def check_cosmic_source(params: dict) -> None:
     any file is read (the CE files and the stop chain take minutes, the
     cosmic sample most of an hour)."""
     source = params["cosmic_source"].strip()
-    weight = params["cosmic_weight"].strip()
     if source.lower() == cosmics.COSMIC_RATE:
-        if weight:
-            raise cosmics.CosmicError(
-                f"cosmic_weight ({weight!r}) weights a measured cosmic sample, "
-                "but cosmic_source is 'rate', which reads none; leave "
-                "cosmic_weight empty")
         return
     if params["cosmic_rate_per_s_per_mev"] != COSMIC_RATE_PER_SECOND_PER_MEV:
         raise cosmics.CosmicError(
@@ -442,31 +436,34 @@ def measure_cosmics(params: dict, input_names: list[str], active: list[str],
     window, each standing for its weight x on-spill time over its dataset's
     stored livetime (datasets add). With `presel` (cut_mode="optimize"), also
     each file's candidate tracks for the tuning, from the same read; that
-    needs one unweighted dataset. None for 'rate'."""
+    needs one dataset that is not a split sample. None for 'rate'."""
     if params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE:
         return None
     shape = params["cosmic_shape"].strip().lower()
-    weight = params["cosmic_weight"].strip()
     groups = cosmic_groups(params)
     names = [path.name for files in groups.values() for path in files]
     if set(names) & set(input_names):
         raise cosmics.CosmicError(
             f"the cosmic sample {', '.join(groups)} shares files with the "
             "inputs; the inputs must be the CE mix")
-    if presel is not None and (weight or len(groups) > 1):
-        raise FullsimError(
-            "cut_mode='optimize' tunes against one unweighted cosmic dataset, "
-            f"but the cosmic sample has {len(groups)} dataset(s)"
-            + (f" weighted by {weight!r}" if weight else "")
-            + "; use cut_mode='fixed' for it")
+    unweighted_only = ("cut_mode='optimize' tunes against one unweighted cosmic "
+                       "dataset, but {}; use cut_mode='fixed' for it")
+    if presel is not None and len(groups) > 1:
+        raise FullsimError(unweighted_only.format(
+            f"the cosmic sample has {len(groups)} datasets"))
     candidates = []
 
     def reduce(path):
         data = read_eventntuple(path, triggers)
+        sel = reduce_data(data, active, trkqual_min, trkpid_min, triggers, cut_set)
         if presel is not None:
+            if cosmics.SPLIT_WEIGHT in sel["weights"]:
+                raise FullsimError(unweighted_only.format(
+                    f"{path.name} is a split sample (it stores "
+                    f"{cosmics.SPLIT_WEIGHT} weights)"))
             candidates.append(tune.candidate_tracks(data, presel, triggers, cut_set))
-        return reduce_data(data, active, trkqual_min, trkpid_min, triggers, cut_set)
-    sample = cosmics.load_sample(groups, weight, reduce)
+        return sel
+    sample = cosmics.load_sample(groups, reduce)
     ev, datasets = sample["ev"], sample["datasets"]
     counted = cosmics.cosmic_counts(ev, time_window)
     # run events each counted cosmic stands for, and the weight one track
@@ -481,7 +478,6 @@ def measure_cosmics(params: dict, input_names: list[str], active: list[str],
     summary = cosmics.count_summary(sample["rate_w"], sample["group"],
                                     counted & (ev["p"] >= lo) & (ev["p"] < hi))
     return {"datasets": datasets, "n_files": len(names), "files": names,
-            "weight_name": weight,
             "livetime": sum(ds["livetime_s"] for ds in datasets.values()),
             "unit": unit, "ev": ev, "n_counted": int(counted.sum()), "shape": shape,
             "n_eff": summary["n_eff"], "rate_rel_err": summary["rate_rel_err"],
@@ -516,15 +512,16 @@ def cosmic_log_lines(cosmic: dict | None, rate: float, spectra: dict) -> list[st
         return [f"  cosmic rate      {rate:.4g} per s per MeV/c (cosmic_source "
                 f"'rate') -> {spectra['cosmic_rate_per_mev']:.4g} per MeV/c {onspill}"]
     lo, hi = cosmics.COSMIC_FLAT_RANGE
-    weighted = cosmic["weight_name"]
     lines = [f"  cosmic sample    {len(cosmic['datasets'])} dataset(s), "
              f"{cosmic['n_files']} files, {cosmic['ev']['n_events']} events, "
              f"{cosmic['livetime']:.6g} s of cosmics (the livetime the ntuples "
-             f"store); weight {weighted or 'none'}"]
+             "store)"]
     for name, ds in cosmic["datasets"].items():
         lines.append(f"    {name}: {ds['n_files']} files, {ds['n_subruns']} subruns, "
                      f"{ds['livetime_s']:.6g} s"
-                     + (f", mean weight {ds['mean_w']:.4g}" if weighted else ""))
+                     + (f", {ds['n_split_files']} files weighted by "
+                        f"{cosmics.SPLIT_WEIGHT} (mean weight {ds['mean_w']:.4g})"
+                        if ds["n_split_files"] else ""))
     floor = (f"; fewer than {cosmics.ZERO_COUNT_UPPER_LIMIT:g} tracks of "
              f"{cosmic['unit']:.4g} run events: the 90% CL limit for none seen "
              "is scored" if cosmic["upper_limit"] else "")
@@ -1005,6 +1002,10 @@ SPEC = AnalysisSpec(
                         "first track a cosmic made are counted, each standing "
                         "for its weight x the on-spill time over its "
                         "dataset's livetime, and the datasets' rates add. The "
+                        "weight is the FamilySplit weight where the file "
+                        "stores one (a FamilySplitSource split sample; copies "
+                        "of one input event then count once in the error), "
+                        "else 1. The "
                         "livetime is the one the ntuples store per subrun; "
                         "samples made before the Offline fix of 2026-08-24 "
                         "store one too low (the official MDC2025be cosmic "
@@ -1035,16 +1036,6 @@ SPEC = AnalysisSpec(
                         "seen never lowers the rate. 'measured': the counted "
                         "tracks binned as they are, weighted.",
             default=cosmics.SHAPE_FLAT, kind="text",
-        ),
-        ParamSpec(
-            name="cosmic_weight",
-            description="The stored event weight (a member of the "
-                        "ntuples' evtwt struct) to weight each cosmic event "
-                        "by, e.g. 'FamilySplit' for a split "
-                        "(FamilySplitSource) sample; copies of one input event "
-                        "then count once in the error. Empty (the default): "
-                        "unweighted, each event counts 1.",
-            default="", kind="text", allow_empty=True,
         ),
         ParamSpec(
             name="cosmic_rate_per_s_per_mev",
