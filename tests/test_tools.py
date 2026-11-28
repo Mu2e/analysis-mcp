@@ -3387,12 +3387,12 @@ def test_fullsim_auto_takes_the_first_cosmic_mix_the_catalog_has(tmp_dir):
     real = catalog.CLIENT
     catalog.CLIENT = FakeCatalogs(sam_defs={second: ["f"]})
     try:
-        assert fs_sens.find_cosmic_dataset("auto", [CE_MIX_NAME]) == second
-        assert fs_sens.find_cosmic_dataset("my.cosmic.set.v1.root", [CE_MIX_NAME]) \
-            == "my.cosmic.set.v1.root"
+        assert fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME]) == [second]
+        assert fs_sens.find_cosmic_datasets("my.cosmic.set.v1.root", [CE_MIX_NAME]) \
+            == ["my.cosmic.set.v1.root"]
         catalog.CLIENT = FakeCatalogs()
         try:
-            fs_sens.find_cosmic_dataset("auto", [CE_MIX_NAME])
+            fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME])
         except cosmics.CosmicError as exc:
             assert "no cosmic mix matching" in str(exc) and "'rate'" in str(exc)
         else:
@@ -3401,7 +3401,7 @@ def test_fullsim_auto_takes_the_first_cosmic_mix_the_catalog_has(tmp_dir):
         # (which would move on to the next candidate)
         catalog.CLIENT = FakeCatalogs(sam_defs={second: ["f"]}, down=True)
         try:
-            fs_sens.find_cosmic_dataset("auto", [CE_MIX_NAME])
+            fs_sens.find_cosmic_datasets("auto", [CE_MIX_NAME])
         except catalog.CatalogError as exc:
             assert "cannot list dataset" in str(exc) and "CosmicSignal" in str(exc), exc
             assert not isinstance(exc, catalog.NoSuchDataset)
@@ -6987,9 +6987,11 @@ def test_fullsim_optimize_mode_runs_and_fixed_mode_reports_minus_one(tmp_dir):
         seen["presel"] = presel
         lt = fake.livetime
         return {"dataset": "toy.cosmics", "n_files": 1, "files": ["toy.root"],
-                "s1_file": "s1.art",
-                "livetime_per_event": 1.0, "s2_events": lt, "livetime": lt,
-                "weight": onspill / lt, "n_counted": 5, "n_flat_range": 5,
+                "livetime": lt, "unit": onspill / lt, "n_eff": 5.0, "rate_rel_err": 0.45,
+                "datasets": {"toy.cosmics": {"files": ["toy.root"], "n_files": 1,
+                                             "n_subruns": 1, "livetime_s": lt,
+                                             "n_events": 400, "mean_w": 1.0}},
+                "n_counted": 5, "n_flat_range": 5,
                 "upper_limit": 0.0, "shape": "flat",
                 "ev": {"n_events": 400, "origin": np.zeros(0), "p": np.zeros(0),
                        "t": np.zeros(0)},
