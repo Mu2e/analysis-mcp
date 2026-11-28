@@ -30,16 +30,17 @@ files) instead of from EdepAna's truth-level tree:
    (reconstructed momentum at the tracker front minus true momentum at
    birth: energy loss and resolution together), normalized to the measured
    efficiency so DIO electrons pass the selection as CE ones do.
-4. Cosmic background: measured from the official cosmic mix that matches
-   the inputs (cosmics.py; CosmicSignalMix1BB for CeMLeadingLogMix1BB, same
-   configuration). Its files go through the same cuts and time window; the
-   selected events whose first track a cosmic made each stand for the
-   on-spill time NPOT implies over the sample's cosmic livetime (S2 events
-   resampled, from SAM, times the S1 livetime per event), spread flat over
-   the momentum axis at the count in 100-110 MeV/c by default. With
+4. Cosmic background: measured on the cosmic sample cosmic_source names
+   (cosmics.py), e.g. the official cosmic mix made like the inputs
+   (CosmicSignalMix1BB for CeMLeadingLogMix1BB, same configuration). Its
+   files go through the same cuts and time window; the selected events
+   whose first track a cosmic made each stand for their weight times the
+   on-spill time NPOT implies over the cosmic livetime their dataset's
+   ntuples store, spread flat over the momentum axis at the count in
+   100-110 MeV/c by default. With
    cosmic_source 'rate', flat at `cosmic_rate_per_s_per_mev` instead, as
    approx_ce_sensitivity has it. (cut_mode="optimize" tunes against the
-   same cosmic mix's tracks, weighted the same way, so it needs the mix.)
+   same cosmic sample's tracks, so it needs one.)
 5. Scan every momentum window with approx_ce_sensitivity's scan_signal_box
    and keep the one maximizing S/sqrt(B).
 """
@@ -50,7 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from ... import catalog
-from ...catalog import (CatalogError, NoSuchDataset, dataset_file_names,
+from ...catalog import (CatalogError, dataset_file_names,
                         resolve_inputs)
 from ...spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
 from ...spectrum import Kernel, Spectrum
@@ -63,15 +64,14 @@ from .cuts import (CUT_ORDER, CUT_SET, CUT_SETS, CutError, active_cuts,
                    apply_cuts, cut_descriptions, cut_masks, default_cuts,
                    get_cut_set)
 from .eventntuple import (DEFAULT_TRIGGERS, ORIGIN_NAMES, SID_TT_FRONT,
-                          TREE_PATH, EventNtupleError, origin_codes,
-                          parse_trigger_paths, read_eventntuple)
+                          TREE_PATH, WEIGHT_BRANCH, EventNtupleError,
+                          origin_codes, parse_trigger_paths, read_eventntuple)
 from .normalization import (CAPTURES_PER_STOPPED_MUON, DIO_PER_STOPPED_MUON,
                             STOP_CHAIN, STOP_CHAIN_DATASETS,
                             STOPPED_MUONS_PER_POT, NormalizationError,
                             sim_efficiencies, stop_chain_of_inputs,
                             stopped_muons_per_pot)
-from .provenance import (ProvenanceError, generated_events,
-                         generated_events_bulk, root_ancestor)
+from .provenance import ProvenanceError, generated_events
 from . import cosmics
 from . import tune
 
@@ -146,6 +146,10 @@ def reduce_data(data: dict, active: list[str], trkqual_min: float,
     segs = data["trkfit"]["trksegs"][track_mask][keep]
     sims = data["trkmc"]["trkmcsim"][track_mask][keep]
     evt = data["evt"][keep]
+    # every event's stored weights, by name, where the file has any
+    stored = data["evt"][WEIGHT_BRANCH] if WEIGHT_BRANCH in data["evt"].fields else None
+    weights = {} if stored is None else {
+        name: ak.to_numpy(stored[name]) for name in stored.fields if name != "nwts"}
 
     front = segs[segs["sid"] == SID_TT_FRONT]
     mom = front["mom"]["fCoordinates"]
@@ -183,6 +187,9 @@ def reduce_data(data: dict, active: list[str], trkqual_min: float,
         "run": ak.to_numpy(evt["run"])[single],
         "subrun": ak.to_numpy(evt["subrun"])[single],
         "event": ak.to_numpy(evt["event"])[single],
+        # where each selected event sits in the file, and the file's weights
+        "row": np.flatnonzero(keep)[single],
+        "weights": weights,
     }
 
 
@@ -196,17 +203,37 @@ def combine(parts: list[dict]) -> dict:
     return out
 
 
-def parse_time_window(text: str) -> tuple[float, float]:
+def parse_window(text: str, name: str = "time_window", unit: str = "ns") -> tuple[float, float]:
     try:
         values = [float(v) for v in text.split(",")]
     except ValueError:
         values = []
     if len(values) != 2 or not values[0] < values[1]:
         raise FullsimError(
-            f"time_window {text!r} must be two comma-separated numbers "
-            "'t_low,t_high' (ns) with the low below the high"
+            f"{name} {text!r} must be two comma-separated numbers "
+            f"'low,high' ({unit}) with the low below the high"
         )
     return values[0], values[1]
+
+
+def selection_settings(params: dict) -> dict:
+    """The selection the cut parameters name, keyed as run() reports it: the
+    cut set, its thresholds (a negative one means the cut set's own), the
+    active cuts, the trigger paths and the time window (empty: the cut
+    set's)."""
+    cut_set = params["cut_set"].strip()
+    cs = get_cut_set(cut_set)
+    return {
+        "cut_set": cut_set,
+        "trkqual_min": (cs.trkqual_min if params["trkqual_min"] < 0
+                        else params["trkqual_min"]),
+        "trkpid_min": (cs.trkpid_min if params["trkpid_min"] < 0
+                       else params["trkpid_min"]),
+        "cuts": active_cuts(params["enable_cuts"], params["disable_cuts"], cut_set),
+        "trigger_paths": parse_trigger_paths(params["trigger_paths"]),
+        "time_window": list(parse_window(params["time_window"])
+                            if params["time_window"].strip() else cs.time_window_ns),
+    }
 
 
 # --- the rates ---------------------------------------------------------------
@@ -313,8 +340,9 @@ def _optimize_selection(candidates, cut_set, presel, time_window, n_generated,
              "seed_cuts": {k: [float(a), float(b)] for k, (a, b) in seed.items()},
              "preselection": list(presel),
              "time_window": [float(t) for t in time_window],
-             "cosmic_sample": {"dataset": cosmic["dataset"], "n_files": cosmic["n_files"],
-                               "livetime_s": livetime, "s2_events": cosmic["s2_events"],
+             "cosmic_sample": {"dataset": ", ".join(cosmic["datasets"]),
+                               "n_files": cosmic["n_files"],
+                               "livetime_s": livetime,
                                "n_rows": int(cosmic_tracks["p"].size)},
              "rounds": [{"window": list(result.window_mev(r["window"])),
                          "fom_train": r["fom_train"]} for r in result.rounds]}
@@ -333,9 +361,7 @@ def _optimize_lines(result, extra) -> list[str]:
         + "), the time window {:g}-{:g} ns (fixed)".format(*extra["time_window"])
         + " and cuts tuned on the Punzi FoM, chosen on even events, reported on odd",
         f"  cosmics: {cs['n_rows']} tracks of {cs['dataset']} ({cs['n_files']} files, "
-        f"CRY livetime {cs['livetime_s']:.4g} s"
-        + (" given)" if cs["s2_events"] is None
-           else f" from {cs['s2_events']:.4g} S2 events)"),
+        f"stored livetime {cs['livetime_s']:.4g} s)",
         "  seed:  [{:.1f}, {:.1f}] MeV/c, ".format(*result.window_mev(result.seed_window))
         + cut_text(result.seed_cuts),
         f"         Punzi train {result.seed_train.fom:.4g}, test {result.seed_test.fom:.4g} "
@@ -350,36 +376,14 @@ def _optimize_lines(result, extra) -> list[str]:
 
 # --- the measured cosmics ----------------------------------------------------
 
-def find_cosmic_dataset(source: str, input_names: list[str]) -> str:
-    """The cosmic mix dataset cosmic_source names, or for 'auto' the first
-    of the ones matching the inputs that the catalogs know. Only a definite
-    "no such dataset" moves on to the next candidate: a catalog that cannot
-    be reached is raised, so a network failure never picks another sample
-    or reads as "no cosmic mix"."""
-    if source.lower() != cosmics.COSMIC_AUTO:
-        return source
-    candidates = cosmics.cosmic_datasets_for(input_names)
-    for candidate in candidates:
-        try:
-            if dataset_file_names(candidate, catalog.CLIENT)[0]:
-                return candidate
-        except NoSuchDataset:
-            continue
-    raise cosmics.CosmicError(
-        f"no cosmic mix matching the inputs in SAM or metacat (tried "
-        f"{', '.join(candidates)}); name one in cosmic_source, or 'rate' "
-        "for the flat rate")
-
-
-def check_cosmic_source(params: dict, input_names: list[str]) -> None:
+def check_cosmic_source(params: dict) -> None:
     """Refuse a cosmic setting that cannot work, from the names alone, before
     any file is read (the CE files and the stop chain take minutes, the
     cosmic sample most of an hour)."""
     source = params["cosmic_source"].strip()
     if source.lower() == cosmics.COSMIC_RATE:
         return
-    if (params.get("cosmic_rate_per_s_per_mev", COSMIC_RATE_PER_SECOND_PER_MEV)
-            != COSMIC_RATE_PER_SECOND_PER_MEV):
+    if params["cosmic_rate_per_s_per_mev"] != COSMIC_RATE_PER_SECOND_PER_MEV:
         raise cosmics.CosmicError(
             f"cosmic_rate_per_s_per_mev is used only with cosmic_source "
             f"'rate', but cosmic_source is {source!r}, whose measured rate "
@@ -390,91 +394,100 @@ def check_cosmic_source(params: dict, input_names: list[str]) -> None:
         raise cosmics.CosmicError(
             f"cosmic_shape {shape!r} must be '{cosmics.SHAPE_FLAT}' or "
             f"'{cosmics.SHAPE_MEASURED}'")
-    if params.get("cosmic_livetime_s", 0.0) > 0 and int(params["cosmic_max_files"]):
-        raise cosmics.CosmicError(
-            "cosmic_livetime_s is the livetime of every file cosmic_source "
-            "names, so it cannot be combined with cosmic_max_files, which "
-            "reads only some of them; name just the files to read instead")
     if cosmics.is_path_source(source):
-        cosmics.cosmic_paths(source)
-    elif source.lower() == cosmics.COSMIC_AUTO:
-        cosmics.cosmic_datasets_for(input_names)
+        cosmics.dataset_groups(cosmics.cosmic_paths(source))
+        return
+    if cosmics.COSMIC_RATE in [w.strip().lower() for w in source.split(",")]:
+        raise cosmics.CosmicError(
+            f"cosmic_source {source!r}: 'rate' stands alone; list dataset "
+            "names, or paths, or 'rate'")
+
+
+def cosmic_groups(params: dict) -> dict[str, list[Path]]:
+    """The files of the cosmic sample cosmic_source names, grouped by dataset
+    (cosmics.dataset_groups), each dataset capped at cosmic_max_files."""
+    source = params["cosmic_source"].strip()
+    max_files = int(params["cosmic_max_files"]) or None
+    if cosmics.is_path_source(source):
+        paths = cosmics.cosmic_paths(source)
+    else:
+        paths = []
+        for dataset in (name.strip() for name in source.split(",") if name.strip()):
+            if max_files is None:
+                paths += resolve_inputs(dataset=dataset).paths
+                continue
+            # A name (a SAM definition) may hold several datasets: cap each
+            # of them by name, not the name's files as a whole, which would
+            # drop the datasets that sort last.
+            names, _ = dataset_file_names(dataset, catalog.CLIENT)
+            capped = cosmics.dataset_groups([Path(name) for name in names])
+            paths += resolve_inputs(entries=[
+                p.name for files in capped.values() for p in files[:max_files]]).paths
+    groups = cosmics.dataset_groups(paths)
+    return {dataset: files[:max_files] for dataset, files in groups.items()}
 
 
 def measure_cosmics(params: dict, input_names: list[str], active: list[str],
                     triggers, time_window, onspill_seconds: float,
                     trkqual_min: float, trkpid_min: float,
                     cut_set: str, presel: tuple | None = None) -> dict | None:
-    """The cosmic background from the cosmic mix: its files reduced with the
-    same cuts and thresholds as the inputs (trkqual_min/trkpid_min as
-    resolved from the cut set), the cosmic tracks in the time window, and
-    the weight each carries (on-spill time over the sample's livetime).
-    With `presel` (cut_mode="optimize"), also each file's candidate tracks
-    for the tuning (tune.candidate_tracks), from the same read.
-    None for 'rate'."""
-    source = params["cosmic_source"].strip()
-    if source.lower() == cosmics.COSMIC_RATE:
+    """The cosmic background from the cosmic sample: its files reduced with
+    the same cuts and thresholds as the inputs, the cosmic tracks in the time
+    window, each standing for its weight x on-spill time over its dataset's
+    stored livetime (datasets add). With `presel` (cut_mode="optimize"), also
+    each file's candidate tracks for the tuning, from the same read; that
+    needs one dataset that is not a split sample. None for 'rate'."""
+    if params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE:
         return None
-    # Before reading the sample, which can take most of an hour.
-    check_cosmic_source(params, input_names)
     shape = params["cosmic_shape"].strip().lower()
-    max_files = int(params["cosmic_max_files"]) or None
-    if cosmics.is_path_source(source):
-        # nts files on disk: the sample is named by the paths given
-        dataset = source
-        paths = cosmics.cosmic_paths(source)[:max_files]
-    else:
-        dataset = find_cosmic_dataset(source, input_names)
-        paths = resolve_inputs(dataset=dataset, max_files=max_files).paths
-    names = [path.name for path in paths]
+    groups = cosmic_groups(params)
+    names = [path.name for files in groups.values() for path in files]
     if set(names) & set(input_names):
         raise cosmics.CosmicError(
-            f"the cosmic sample {dataset} shares files with the inputs; the "
-            "inputs must be the CE mix")
-    s1_file, tau, s2_events = None, None, None
-    livetime = params.get("cosmic_livetime_s", 0.0)
-    if livetime <= 0:
-        try:
-            s1_file = root_ancestor(names[0])
-            tau = (params["cosmic_livetime_per_event"]
-                   or cosmics.livetime_per_event(s1_file))
-            s2_events = sum(generated_events_bulk(names).values())
-        except ProvenanceError as exc:
-            if not cosmics.is_path_source(source):
-                raise
-            # files SAM may never have seen: say how to do without it
-            raise cosmics.CosmicError(
-                f"the cosmic livetime of the files in cosmic_source comes from "
-                f"SAM by file name, and {exc}. For files SAM does not know, "
-                "pass their total cosmic livetime in seconds as "
-                "cosmic_livetime_s") from None
-        livetime = s2_events * tau
-    parts, candidates = [], []
-    for path in paths:
+            f"the cosmic sample {', '.join(groups)} shares files with the "
+            "inputs; the inputs must be the CE mix")
+    unweighted_only = ("cut_mode='optimize' tunes against one unweighted cosmic "
+                       "dataset, but {}; use cut_mode='fixed' for it")
+    if presel is not None and len(groups) > 1:
+        raise FullsimError(unweighted_only.format(
+            f"the cosmic sample has {len(groups)} datasets"))
+    candidates = []
+
+    def reduce(path):
         data = read_eventntuple(path, triggers)
-        parts.append(reduce_data(data, active, trkqual_min, trkpid_min,
-                                 triggers, cut_set))
+        sel = reduce_data(data, active, trkqual_min, trkpid_min, triggers, cut_set)
         if presel is not None:
+            if cosmics.SPLIT_WEIGHT in sel["weights"]:
+                raise FullsimError(unweighted_only.format(
+                    f"{path.name} is a split sample (it stores "
+                    f"{cosmics.SPLIT_WEIGHT} weights)"))
             candidates.append(tune.candidate_tracks(data, presel, triggers, cut_set))
-        del data
-    ev = combine(parts)
+        return sel
+    sample = cosmics.load_sample(groups, reduce)
+    ev, datasets = sample["ev"], sample["datasets"]
     counted = cosmics.cosmic_counts(ev, time_window)
+    # run events each counted cosmic stands for, and the weight one track
+    # carries (the floor's unit): on-spill / livetime for one unweighted
+    # dataset
+    w = sample["rate_w"] * onspill_seconds
+    unit = max(ds["mean_w"] * onspill_seconds / ds["livetime_s"]
+               for ds in datasets.values())
     like = Spectrum.from_values(np.zeros(0), *SIGNAL_BINNING).rebin(SIGNAL_REBIN)
-    weight = onspill_seconds / livetime
-    spectrum = cosmics.cosmic_spectrum(ev["p"][counted], weight, like, shape)
-    return {"dataset": dataset, "n_files": len(paths), "files": names,
-            "s1_file": s1_file,
-            "livetime_per_event": tau, "s2_events": s2_events,
-            "livetime": livetime, "weight": weight, "ev": ev,
-            "counted": counted, "n_counted": int(counted.sum()),
-            "shape": shape,
+    spectrum = cosmics.cosmic_spectrum(ev["p"][counted], w[counted], like, shape, unit)
+    lo, hi = cosmics.COSMIC_FLAT_RANGE
+    summary = cosmics.count_summary(sample["rate_w"], sample["group"],
+                                    counted & (ev["p"] >= lo) & (ev["p"] < hi))
+    return {"datasets": datasets, "n_files": len(names), "files": names,
+            "livetime": sum(ds["livetime_s"] for ds in datasets.values()),
+            "unit": unit, "ev": ev, "n_counted": int(counted.sum()), "shape": shape,
+            "n_eff": summary["n_eff"], "rate_rel_err": summary["rate_rel_err"],
             "candidates": tune.combine_tracks(candidates) if candidates else None,
             **spectrum}
 
 
-COSMIC_METRICS = ("cosmic_livetime_s", "cosmic_weight", "n_cosmic_files",
-                  "n_cosmic_events", "n_cosmic_counted",
-                  "n_cosmic_flat_range", "cosmic_upper_limit")
+COSMIC_METRICS = ("cosmic_livetime_s", "cosmic_n_eff", "cosmic_rate_rel_err",
+                  "n_cosmic_datasets", "n_cosmic_files", "n_cosmic_events",
+                  "n_cosmic_counted", "n_cosmic_flat_range", "cosmic_upper_limit")
 
 
 def cosmic_metrics(cosmic: dict | None) -> dict[str, float]:
@@ -482,7 +495,9 @@ def cosmic_metrics(cosmic: dict | None) -> dict[str, float]:
         return {name: -1.0 for name in COSMIC_METRICS}
     return {
         "cosmic_livetime_s": float(cosmic["livetime"]),
-        "cosmic_weight": float(cosmic["weight"]),
+        "cosmic_n_eff": float(cosmic["n_eff"]),
+        "cosmic_rate_rel_err": float(cosmic["rate_rel_err"]),
+        "n_cosmic_datasets": float(len(cosmic["datasets"])),
         "n_cosmic_files": float(cosmic["n_files"]),
         "n_cosmic_events": float(cosmic["ev"]["n_events"]),
         "n_cosmic_counted": float(cosmic["n_counted"]),
@@ -497,25 +512,27 @@ def cosmic_log_lines(cosmic: dict | None, rate: float, spectra: dict) -> list[st
         return [f"  cosmic rate      {rate:.4g} per s per MeV/c (cosmic_source "
                 f"'rate') -> {spectra['cosmic_rate_per_mev']:.4g} per MeV/c {onspill}"]
     lo, hi = cosmics.COSMIC_FLAT_RANGE
-    seen = (f"{cosmics.ZERO_COUNT_UPPER_LIMIT:g} (90% CL limit for none seen: "
-            f"{cosmic['n_flat_range']} seen)"
-            if cosmic["upper_limit"] else str(cosmic["n_flat_range"]))
-    livetime = (f"{cosmic['livetime']:.5g} s (cosmic_livetime_s)"
-                if cosmic["s2_events"] is None else
-                f"{cosmic['s2_events']:.6g} S2 events resampled x "
-                f"{cosmic['livetime_per_event']:.5g} s per S1 event (S1 "
-                f"{cosmic['s1_file']}) = {cosmic['livetime']:.5g} s")
-    return [
-        f"  cosmic sample    {cosmic['dataset']}, {cosmic['n_files']} files, "
-        f"{cosmic['ev']['n_events']} events",
-        f"    livetime       {livetime}",
-        f"    weight         {cosmic['weight']:.4g} per cosmic {onspill}",
+    lines = [f"  cosmic sample    {len(cosmic['datasets'])} dataset(s), "
+             f"{cosmic['n_files']} files, {cosmic['ev']['n_events']} events, "
+             f"{cosmic['livetime']:.6g} s of cosmics (the livetime the ntuples "
+             "store)"]
+    for name, ds in cosmic["datasets"].items():
+        lines.append(f"    {name}: {ds['n_files']} files, {ds['n_subruns']} subruns, "
+                     f"{ds['livetime_s']:.6g} s"
+                     + (f", {ds['n_split_files']} files weighted by "
+                        f"{cosmics.SPLIT_WEIGHT} (mean weight {ds['mean_w']:.4g})"
+                        if ds["n_split_files"] else ""))
+    floor = (f"; fewer than {cosmics.ZERO_COUNT_UPPER_LIMIT:g} tracks of "
+             f"{cosmic['unit']:.4g} run events: the 90% CL limit for none seen "
+             "is scored" if cosmic["upper_limit"] else "")
+    lines += [
         f"    counted        {cosmic['n_counted']} cosmic tracks pass the cuts "
-        f"in the time window, {cosmic['n_flat_range']} in {lo:g}-{hi:g} MeV/c",
-        f"    rate           {seen} x weight / {hi - lo:g} MeV/c = "
-        f"{cosmic['rate_per_mev']:.4g} per MeV/c ({rate:.4g} per s per MeV/c); "
-        f"shape {cosmic['shape']}",
+        f"in the time window, {cosmic['n_flat_range']} in {lo:g}-{hi:g} MeV/c "
+        f"(effective {cosmic['n_eff']:.1f}) {onspill}",
+        f"    rate           {cosmic['rate_per_mev']:.4g} per MeV/c "
+        f"({rate:.4g} per s per MeV/c); shape {cosmic['shape']}{floor}",
     ]
+    return lines
 
 
 # --- plots -------------------------------------------------------------------
@@ -602,23 +619,12 @@ def run(context: RunContext) -> RunOutcome:
     extra: dict = {}
 
     try:
-        cut_set = params["cut_set"].strip()
-        cs = get_cut_set(cut_set)
-        # A negative threshold means the cut set's own.
-        trkqual_min = (cs.trkqual_min if params["trkqual_min"] < 0
-                       else params["trkqual_min"])
-        trkpid_min = (cs.trkpid_min if params["trkpid_min"] < 0
-                      else params["trkpid_min"])
-        active = active_cuts(params["enable_cuts"], params["disable_cuts"], cut_set)
-        extra["cut_set"] = cut_set
-        extra["trkqual_min"] = trkqual_min
-        extra["trkpid_min"] = trkpid_min
-        extra["cuts"] = active
-        triggers = parse_trigger_paths(params["trigger_paths"])
-        extra["trigger_paths"] = triggers
-        t_lo, t_hi = (parse_time_window(params["time_window"])
-                      if params["time_window"].strip() else cs.time_window_ns)
-        extra["time_window"] = [t_lo, t_hi]
+        selection = selection_settings(params)
+        extra.update(selection)
+        cut_set, active, triggers = (selection["cut_set"], selection["cuts"],
+                                     selection["trigger_paths"])
+        trkqual_min, trkpid_min = selection["trkqual_min"], selection["trkpid_min"]
+        t_lo, t_hi = selection["time_window"]
         cut_mode = params["cut_mode"].strip()
         if cut_mode not in CUT_MODES:
             raise FullsimError(f"cut_mode must be one of {', '.join(CUT_MODES)}, "
@@ -630,10 +636,10 @@ def run(context: RunContext) -> RunOutcome:
         if (cut_mode == "optimize"
                 and params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE):
             raise FullsimError(
-                "cut_mode='optimize' tunes against the cosmic mix's tracks, so "
-                "cosmic_source cannot be 'rate': leave it 'auto' or name the "
-                "cosmic nts dataset")
-        check_cosmic_source(params, [path.name for path in context.input_paths])
+                "cut_mode='optimize' tunes against a cosmic sample's tracks, "
+                "so cosmic_source cannot be 'rate': name the cosmic nts "
+                "dataset or its files")
+        check_cosmic_source(params)
         parts, candidates = [], []
         for path in context.input_paths:
             data = read_eventntuple(path, triggers)
@@ -698,10 +704,7 @@ def run(context: RunContext) -> RunOutcome:
             # The files themselves, so a re-run on a dataset or glob whose
             # contents have changed can be told apart.
             extra["cosmic_sample"] = {
-                key: cosmic[key] for key in
-                ("dataset", "n_files", "files", "s1_file", "livetime_per_event",
-                 "s2_events", "livetime", "weight", "n_counted",
-                 "n_flat_range", "upper_limit")}
+                key: cosmic[key] for key in ("datasets", "files", "unit")}
         spectra = build_spectra(ev["p"][counted], ev["p_true"][counted],
                                 n_generated, upstream_eff, npot,
                                 params["mean_pot_per_event"],
@@ -730,10 +733,9 @@ def run(context: RunContext) -> RunOutcome:
         ), extra=extra)
     except ProvenanceError as exc:
         return RunOutcome(error=(
-            f"{exc}. The efficiency counts against the events generated, and "
-            "the cosmic livetime against the cosmic sample's, both from SAM; "
-            "without SAM, pass n_generated (the sum of dh.gencount over the "
-            "input files' parent mcs files) and cosmic_source 'rate'"
+            f"{exc}. The efficiency counts against the events generated, "
+            "from SAM; without SAM, pass n_generated (the sum of dh.gencount "
+            "over the input files' parent mcs files)"
         ), extra=extra)
 
     in_window = counted & (ev["p"] >= best["low_mev"]) & (ev["p"] <= best["high_mev"])
@@ -892,8 +894,9 @@ SPEC = AnalysisSpec(
         "CE-like cuts (run1a_tsda). Signal and DIO (theory spectrum "
         "folded with that response) are normalized to the stopped mu- NPOT "
         "gives, as Production's normalizations.py; cosmics are measured on "
-        "the matching official cosmic mix (same cuts, livetime from SAM and "
-        "the S1 sample) unless cosmic_source is 'rate'; the best-window "
+        "the matching official cosmic mix or the cosmic ntuples named (same "
+        "cuts, the livetime the ntuples store, optional event weights, "
+        "datasets adding) unless cosmic_source is 'rate'; the best-window "
         "scan is approx_ce_sensitivity's."
     ),
     input_kind="root_file",
@@ -920,7 +923,8 @@ SPEC = AnalysisSpec(
         "cosmic_rate_per_s_per_mev": "per second per MeV/c",
         "stopped_muons_per_pot": "per POT", "n_stopped_muons": "muons",
         "n_conversions": "events",
-        "cosmic_livetime_s": "s", "cosmic_weight": "run events per cosmic event",
+        "cosmic_livetime_s": "s", "cosmic_n_eff": "tracks",
+        "n_cosmic_datasets": "datasets",
         "n_cosmic_files": "files", "n_cosmic_events": "events",
         "n_cosmic_counted": "events", "n_cosmic_flat_range": "events",
         "opt_signal_test": "events", "opt_background_test": "events",
@@ -985,74 +989,53 @@ SPEC = AnalysisSpec(
         ),
         ParamSpec(
             name="cosmic_source",
-            description="Where the cosmic background comes from. 'auto' (the "
-                        "default) measures it on the official cosmic mix that "
-                        "matches the inputs (same configuration and mix, "
-                        "description CosmicSignal or CosmicCRYAll + the mix, "
-                        "e.g. nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001"
-                        ".root for the CeMLeadingLogMix1BB one): its files "
-                        "pass the same cuts, trigger and time window, the "
-                        "events whose first track a cosmic made are counted, "
-                        "and each stands for the on-spill time over the "
-                        "sample's cosmic livetime. A SAM dataset name measures "
-                        "on that sample instead, and a path (anything with a "
-                        "'/') on EventNtuple files on disk: comma-separated "
-                        ".root files, directories (their *.root) or globs, "
-                        "e.g. /exp/mu2e/data/users/me/cosmics/*.root; their "
-                        "livetime comes from SAM by file name, or from "
-                        "cosmic_livetime_s for files SAM does not know. "
-                        "'rate' uses the flat "
-                        "cosmic_rate_per_s_per_mev and reads no cosmic files. "
-                        "Measuring reads every file of the sample (500 for "
-                        "MDC2025au, ~6 s each) unless cosmic_max_files caps it.",
-            default=cosmics.COSMIC_AUTO, kind="text",
+            description="Where the cosmic background comes from (required). "
+                        "One or more comma-separated SAM dataset names "
+                        "measure it on those, e.g. the official cosmic mix "
+                        "made with the inputs' configuration and mix; a path "
+                        "(anything with a '/') measures it on EventNtuple "
+                        "files on disk: comma-separated .root files, "
+                        "directories (their *.root) or globs. "
+                        "Each dataset (file name without its sequencer) is "
+                        "one part of the cosmic flux: its files pass the same "
+                        "cuts, trigger and time window, the events whose "
+                        "first track a cosmic made are counted, each standing "
+                        "for its weight x the on-spill time over its "
+                        "dataset's livetime, and the datasets' rates add. The "
+                        "weight is the FamilySplit weight where the file "
+                        "stores one (a FamilySplitSource split sample; copies "
+                        "of one input event then count once in the error), "
+                        "else 1. The "
+                        "livetime is the one the ntuples store per subrun; "
+                        "samples made before the Offline fix of 2026-08-24 "
+                        "store one too low (the official MDC2025be cosmic "
+                        "mixes by 22%), and ntuples older than EventNtuple "
+                        "6.17 store none and are refused. 'rate' uses the "
+                        "flat cosmic_rate_per_s_per_mev and reads no cosmic "
+                        "files. Measuring reads every file of the sample "
+                        "unless cosmic_max_files caps it.",
+            kind="text",
         ),
         ParamSpec(
             name="cosmic_max_files",
-            description="Read only the first this-many files (by name) of the "
-                        "cosmic sample; the livetime counts only those. 0 (the "
-                        "default) reads them all. Each MDC2025au "
-                        "CosmicSignalMix1BB file is ~11,400 s of cosmics, about "
-                        "a tenth of the on-spill time of 1e18 POT.",
+            description="Read only the first this-many files (by name) of "
+                        "each cosmic dataset; the livetime counts only those. "
+                        "0 (the default) reads them all.",
             default=0, minimum=0.0,
         ),
         ParamSpec(
             name="cosmic_shape",
             description="The cosmic momentum spectrum the window scan sees. "
-                        "'flat' (the default): the cosmic tracks counted in "
+                        "'flat' (the default): the weighted cosmic count in "
                         f"{cosmics.COSMIC_FLAT_RANGE[0]:g}-"
                         f"{cosmics.COSMIC_FLAT_RANGE[1]:g} MeV/c spread evenly "
-                        "per MeV/c, never fewer than the 90% CL upper limit "
+                        "per MeV/c, never less than the 90% CL upper limit "
                         f"for none seen ({cosmics.ZERO_COUNT_UPPER_LIMIT:g} "
-                        "events), so the scan cannot chase gaps between single "
-                        "events and a track seen never lowers the rate. "
-                        "'measured': the counted tracks binned as they are.",
+                        "tracks of the weight one track carries), so the scan "
+                        "cannot chase gaps between single events and a track "
+                        "seen never lowers the rate. 'measured': the counted "
+                        "tracks binned as they are, weighted.",
             default=cosmics.SHAPE_FLAT, kind="text",
-        ),
-        ParamSpec(
-            name="cosmic_livetime_per_event",
-            description="Seconds of cosmic exposure per event of the S1 CRY "
-                        "sample the cosmic mix was resampled from (its summed "
-                        "CosmicLivetime over its GenEventCount). 0 (the "
-                        "default) takes it from the measured table by the S1 "
-                        "dataset the cosmic files trace to in SAM ("
-                        + ", ".join(f"{d}: {t:.5g}" for d, t in
-                                    cosmics.S1_LIVETIME_PER_EVENT.items())
-                        + "). The livetime stored in resampled cosmic files "
-                        "is truncated by a Mu2eProductMixer bug and is not "
-                        "used.",
-            default=0.0, minimum=0.0,
-        ),
-        ParamSpec(
-            name="cosmic_livetime_s",
-            description="The total cosmic livetime (s) of the cosmic sample "
-                        "named, for files whose "
-                        "provenance SAM does not have, e.g. a private cosmic "
-                        "nts given as a path in cosmic_source. 0 (the "
-                        "default) computes it from SAM: S2 events resampled "
-                        "x cosmic_livetime_per_event. Cannot be combined "
-                        "with cosmic_max_files.",
-            default=0.0, minimum=0.0,
         ),
         ParamSpec(
             name="cosmic_rate_per_s_per_mev",

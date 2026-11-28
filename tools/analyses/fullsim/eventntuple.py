@@ -37,10 +37,16 @@ BRANCHES: dict[str, list[str]] = {
     "trkfit": ["trksegs", "trksegpars_lh"],
     "trkmc": ["trkmcsim"],
 }
+# The per-event weights: one leaf-list branch, nwts (how many weights the
+# file has) then one float per EventWeight product, named by its module
+# label (PBIWeight, FamilySplit, ...); -1 where an event has none.
+WEIGHT_BRANCH = "evtwt."
 # Read where the file has them: the TSDA intersection flag no_tsda needs
 # (cuts.py refuses no_tsda when it is absent, so a cut set without the veto
-# still reads older ntuples).
+# still reads older ntuples), and the event weights a weighted sample is
+# counted with.
 OPTIONAL_BRANCHES: dict[str, list[str]] = {
+    "evt": [WEIGHT_BRANCH],
     "trk": ["trk.tsdainter"],
 }
 

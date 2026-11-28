@@ -24,12 +24,12 @@ The table's rows:
   assumption as approx_ce_sensitivity's box mode). The integral is taken per
   0.1 MeV bin of reconstructed momentum and a window sums its bins, never a
   difference of cumulative sums (the spectrum spans ~18 decades).
-- Cosmic: the official cosmic mix's tracks (the nts sample the fixed-cut
+- Cosmic: the cosmic sample's tracks (the nts sample the fixed-cut
   mode measures on, sensitivity.measure_cosmics), the first preselected
   track of each event whose track a cosmic made, of every species, flat in
   momentum over 100-110 MeV/c and scaled to the window's width, as the
   macro treats them. Each track stands for (on-spill time / the sample's
-  CRY livetime) run tracks.
+  stored livetime) run tracks.
 
 The momentum window and the cuts alternate: the window is chosen for the
 seed cuts, the cuts for that window, the window again for the cuts, and the
