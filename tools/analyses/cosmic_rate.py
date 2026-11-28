@@ -5,24 +5,24 @@ sample of its own or as a flat rate per second per MeV/c
 (cosmic_rate_per_s_per_mev, with cosmic_source 'rate'). This analysis
 measures that rate from cosmic EventNtuple files given as its inputs, the
 way the score measures its own (fullsim.cosmics): the same selection
-(fullsim.sensitivity.reduce_data, never a copy), the events whose first track
+(fullsim.sensitivity's reduce_file and selection_settings, never a copy),
+the events whose first track
 a cosmic made, in a momentum and a time window, each counting its event
 weight over the livetime its dataset's ntuples store. Datasets (file names
 without their sequencer) are parts of the cosmic flux and their rates add:
 a split sample's main and decay streams go in together.
 """
 
+import dataclasses
 import math
-
-import numpy as np
 
 from ..spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
 from .fullsim import cosmics
-from .fullsim.cuts import CutError, active_cuts, get_cut_set
-from .fullsim.eventntuple import (EventNtupleError, parse_trigger_paths,
-                                  read_eventntuple)
+from .fullsim.cuts import CutError
+from .fullsim.eventntuple import TREE_PATH, EventNtupleError
 from .fullsim.sensitivity import SPEC as SCORE_SPEC
-from .fullsim.sensitivity import FullsimError, parse_time_window, reduce_data
+from .fullsim.sensitivity import (FullsimError, parse_window, reduce_file,
+                                  selection_settings)
 
 # The score's settings this analysis takes as they are.
 CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "enable_cuts",
@@ -35,45 +35,23 @@ METRICS = (
 )
 
 
-def parse_p_window(text: str) -> tuple[float, float]:
-    try:
-        values = [float(v) for v in text.split(",")]
-    except ValueError:
-        values = []
-    if (len(values) != 2 or not all(math.isfinite(v) for v in values)
-            or not values[0] < values[1]):
-        raise cosmics.CosmicError(
-            f"p_window {text!r} must be two comma-separated finite numbers "
-            "'p_low,p_high' (MeV/c) with the low below the high: the rate is "
-            "per MeV/c of it")
-    return values[0], values[1]
-
-
 def run(context: RunContext) -> RunOutcome:
     params = context.params
     extra: dict = {}
     try:
-        cut_set = params["cut_set"].strip()
-        cs = get_cut_set(cut_set)
-        # A negative threshold means the cut set's own, as in the score.
-        trkqual_min = (cs.trkqual_min if params["trkqual_min"] < 0
-                       else params["trkqual_min"])
-        trkpid_min = (cs.trkpid_min if params["trkpid_min"] < 0
-                      else params["trkpid_min"])
-        active = active_cuts(params["enable_cuts"], params["disable_cuts"], cut_set)
-        triggers = parse_trigger_paths(params["trigger_paths"])
-        time_window = (parse_time_window(params["time_window"])
-                       if params["time_window"].strip() else cs.time_window_ns)
-        p_lo, p_hi = parse_p_window(params["p_window"])
+        sel = selection_settings(params)
+        time_window = sel["time_window"]
+        p_lo, p_hi = parse_window(params["p_window"], "p_window", "MeV/c")
+        if not math.isfinite(p_hi - p_lo):
+            raise cosmics.CosmicError(
+                f"p_window {params['p_window']!r} must be finite: the rate is "
+                "per MeV/c of it")
         weight = params["weight"].strip()
-        extra.update(cuts=active, cut_set=cut_set, time_window=list(time_window),
-                     p_window=[p_lo, p_hi], weight=weight)
-
-        def reduce(path):
-            return reduce_data(read_eventntuple(path, triggers), active,
-                               trkqual_min, trkpid_min, triggers, cut_set)
+        extra.update(sel, p_window=[p_lo, p_hi], weight=weight)
         groups = cosmics.dataset_groups(list(context.input_paths))
-        sample = cosmics.load_sample(groups, weight, reduce)
+        sample = cosmics.load_sample(groups, weight, lambda path: reduce_file(
+            path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
+            sel["trigger_paths"], sel["cut_set"]))
         ev = sample["ev"]
         inside = (cosmics.cosmic_counts(ev, time_window)
                   & (ev["p"] >= p_lo) & (ev["p"] < p_hi))
@@ -155,20 +133,12 @@ SPEC = AnalysisSpec(
                         "fullsim_sensitivity's flat cosmic rate is counted in.",
             default="{:g},{:g}".format(*cosmics.COSMIC_FLAT_RANGE), kind="text",
         ),
-        ParamSpec(
-            name="weight",
-            description="The member of the ntuples' evtwt struct to weight "
-                        "each event by, e.g. 'FamilySplit' for a split "
-                        "(FamilySplitSource) sample; copies of one input event "
-                        "then count once in the error. Empty (the default): "
-                        "unweighted, each event counts 1.",
-            default="", kind="text", allow_empty=True,
-        ),
+        dataclasses.replace(_SCORE_PARAMS["cosmic_weight"], name="weight"),
     ),
     input_hint=(
-        f"Cosmic EventNtuple file(s) (nts.*.root with {cosmics.EVENT_TREE} "
-        f"and {cosmics.SUBRUN_TREE}, made after the Offline fix of "
-        "2026-08-24), e.g. a design point's split cosmic ntuples, main and "
+        f"Cosmic EventNtuple file(s) (nts.*.root with {TREE_PATH} and "
+        f"{cosmics.SUBRUN_TREE}, made after {cosmics.LIVETIME_FIX}), e.g. a "
+        "design point's split cosmic ntuples, main and "
         "decay streams together, with weight='FamilySplit'. File names must "
         "be Mu2e file names: each dataset is one part of the cosmic flux."
     ),

@@ -1316,11 +1316,15 @@ matching MDC2025au cosmic mix is refused: its ntuples store no livetime.
 With stopped muons per POT in, the DIO is negligible and the cosmics set
 the window. `tests/test_tools.py` locks both in.
 
+Unlike `approx_ce_sensitivity`, whose normalization is its macro's (signal
+NPOT x BR and DIO NPOT x (1 - capture fraction), with no stopped muons per
+POT), the signal and DIO here are counts for the stopped muons NPOT gives.
+
 ## cosmic_rate
 
 The cosmic-ray background rate per second per MeV/c after
 `fullsim_sensitivity`'s own cuts, measured from cosmic EventNtuple files
-given as the inputs, with the score's selection (`reduce_data`, not a copy)
+given as the inputs, with the score's selection (`reduce_file`, not a copy)
 and its cosmic rules (`fullsim/cosmics.py`): the events whose first track a
 cosmic made, in `p_window` (default 100,110 MeV/c, as [low, high), the
 range the score's flat rate is counted in) and the time window, each
@@ -1334,10 +1338,6 @@ weights), `n_eff`, `max_weight_share`, `livetime_s`, `n_subruns`,
 `n_datasets`, `n_files`, `n_events`; each dataset's rate is in the extra.
 The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
 `cosmic_source` `rate`.
-
-Unlike `approx_ce_sensitivity`, whose normalization is its macro's (signal
-NPOT x BR and DIO NPOT x (1 - capture fraction), with no stopped muons per
-POT), the signal and DIO here are counts for the stopped muons NPOT gives.
 
 ## The occupancy analyses
 
@@ -1731,7 +1731,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-376 tests, none of which start a mu2e job. Only one reaches SAM:
+369 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 find the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

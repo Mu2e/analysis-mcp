@@ -17,8 +17,8 @@ and ntuples older than EventNtuple 6.17 store none and are refused.
 A sample is one or more datasets (the file name without its sequencer).
 Each is one part of the cosmic flux with its own livetime, so each event
 counts its weight over its own dataset's livetime and the datasets' rates
-add. The weight is a member of the ntuple's evtwt struct (FamilySplit for a
-split sample), 1 when none is named.
+add. The weight is one the ntuple stores per event (FamilySplit for a split
+sample), 1 when none is named.
 """
 
 import glob
@@ -145,141 +145,59 @@ def read_livetime(paths: list[Path]) -> dict:
 
 # --- event weights, the sample and its errors ---------------------------------
 
-# Per-event weights: one leaf-list branch of EventNtuple/ntuple,
-# struct {int32_t nwts; float PBIWeight; float FamilySplit;}.
-EVENT_TREE = "EventNtuple/ntuple"
-WEIGHT_BRANCH = "evtwt."
-# FamilySplitSource numbers the copies of one input event event // 4000, so
-# copies share that label and their errors add linearly.
-FAMILY_STRIDE = 4000
-# The weight a FamilySplitSource sample's copies carry. Counted unweighted,
-# such a sample overstates the rate (by ~100 for the split cosmic streams).
+# The weight FamilySplitSource gives each copy of an input event, and how it
+# numbers them: copies of one input event share event // stride. Both are
+# FHiCL settings of that source (weightLabel, stride); these are the ones
+# Production's cosmic jobs run with (JobConfig/cosmic/prolog.fcl). Counted
+# unweighted, such a sample overstates the rate (by ~100 for the split
+# cosmic streams).
 SPLIT_WEIGHT = "FamilySplit"
+FAMILY_STRIDE = 4000
 # What load_sample keeps of each file's selected events.
 SAMPLE_KEYS = ("p", "t", "origin", "run", "subrun", "event")
-
-
-def weight_member(members: tuple, name: str, where) -> str:
-    """The member of the event-weight struct to read: `name`, if it is one."""
-    if name not in members:
-        raise CosmicError(
-            f"{where}: its {WEIGHT_BRANCH} weights have no '{name}'; the file "
-            f"has: {', '.join(members) or 'none'}. Name one of those, or leave "
-            "the weight empty for an unweighted sample")
-    return name
-
-
-def read_event_weights(path: Path, member: str) -> dict:
-    """run, subrun, event and the weight `member` (w) of every event of the
-    file's EventNtuple tree."""
-    import uproot
-
-    try:
-        rootfile = uproot.open(path)
-    except Exception as exc:
-        raise CosmicError(f"{path}: cannot be opened as a ROOT file ({exc})")
-    with rootfile:
-        try:
-            tree = rootfile[EVENT_TREE]
-        except KeyError:
-            raise CosmicError(f"{path.name}: no {EVENT_TREE} tree") from None
-        if WEIGHT_BRANCH not in tree.keys():
-            raise CosmicError(
-                f"{path.name}: {EVENT_TREE} has no {WEIGHT_BRANCH} branch, so it "
-                f"carries no '{member}' weight. Is it a weighted (split) "
-                "sample? Leave the weight empty for an unweighted one")
-        weights = tree[WEIGHT_BRANCH].array(library="np")
-        ids = tree.arrays(["run", "subrun", "event"], library="np")
-    member = weight_member(tuple(weights.dtype.names or ()), member, path.name)
-    return {"run": ids["run"], "subrun": ids["subrun"], "event": ids["event"],
-            "w": weights[member].astype(np.float64)}
-
-
-def split_weight_values(path: Path) -> np.ndarray:
-    """The FamilySplit weights a file's events carry where their evtwt says
-    the weight is filled (nwts counts the filled members: PBIWeight, then
-    FamilySplit). Empty for a file with no such weight."""
-    import uproot
-
-    try:
-        rootfile = uproot.open(path)
-    except Exception as exc:
-        raise CosmicError(f"{path}: cannot be opened as a ROOT file ({exc})")
-    with rootfile:
-        try:
-            tree = rootfile[EVENT_TREE]
-        except KeyError:
-            return np.zeros(0)
-        if WEIGHT_BRANCH not in tree.keys():
-            return np.zeros(0)
-        weights = tree[WEIGHT_BRANCH].array(library="np")
-    members = weights.dtype.names or ()
-    if SPLIT_WEIGHT not in members:
-        return np.zeros(0)
-    filled = (weights["nwts"] >= 2) if "nwts" in members else np.ones(len(weights), bool)
-    return weights[SPLIT_WEIGHT][filled].astype(np.float64)
-
-
-def join_weights(sel: dict, wt: dict) -> np.ndarray:
-    """The weight of each selected event (sel: run, subrun, event arrays),
-    looked up by (run, subrun, event) in wt."""
-    lookup = dict(zip(zip(wt["run"].tolist(), wt["subrun"].tolist(),
-                          wt["event"].tolist()), wt["w"].tolist()))
-    if len(lookup) != len(wt["w"]):
-        raise CosmicError("the weights list some (run, subrun, event) more than "
-                          "once, so an event's weight is ambiguous")
-    out = np.empty(len(sel["run"]), np.float64)
-    keys = zip(sel["run"].tolist(), sel["subrun"].tolist(), sel["event"].tolist())
-    for i, key in enumerate(keys):
-        try:
-            out[i] = lookup[key]
-        except KeyError:
-            raise CosmicError(
-                f"selected event run {key[0]} subrun {key[1]} event {key[2]} has "
-                "no weight in the file it came from") from None
-    return out
 
 
 def load_sample(groups: dict[str, list[Path]], weight: str, reduce) -> dict:
     """A cosmic sample from its files grouped by dataset (dataset_groups):
     each file's selected events (reduce(path), reduce_data's output), their
-    event weight w (1 unweighted) and rate weight (w over the livetime of
-    their dataset, per second; datasets add), and the label their errors are
-    grouped by: copies of one input event (FamilySplit) share one."""
-    parts, keys, datasets = [], [], {}
+    event weight w (the stored weight named `weight`, 1 when none is named)
+    and rate weight (w over the livetime of their dataset, per second;
+    datasets add), and the label their errors are grouped by: copies of one
+    input event (FamilySplit) share one."""
+    # Every dataset's livetime first: a file that stores none is refused
+    # before the long read.
+    livetimes = {dataset: read_livetime(paths) for dataset, paths in groups.items()}
+    parts, datasets = [], {}
     for index, (dataset, paths) in enumerate(groups.items()):
-        lt = read_livetime(paths)
+        lt = livetimes[dataset]
         if lt["n_subruns"] == 0:
             raise CosmicError(f"{dataset}: its files list no subruns, so there "
                               "is no livetime to divide by")
-        seen: dict[tuple, Path] = {}
         sum_all_w, n_all, n_events = 0.0, 0, 0
         for path in paths:
             sel = reduce(path)
             n_events += int(sel["n_events"])
-            for key in zip(sel["run"].tolist(), sel["subrun"].tolist(),
-                           sel["event"].tolist()):
-                other = seen.setdefault(key, path)
-                if other is not path:
-                    raise CosmicError(
-                        f"run {key[0]} subrun {key[1]} event {key[2]} is in both "
-                        f"{other.name} and {path.name}: an input is repeated "
-                        "(passed twice, or a recovery output next to the "
-                        "original). Pass each file once")
+            stored = sel["weights"]
             if weight:
-                wt = read_event_weights(path, weight)
-                w = join_weights(sel, wt)
+                if weight not in stored:
+                    raise CosmicError(
+                        f"{path.name}: its events carry no '{weight}' weight; "
+                        f"the file has: {', '.join(stored) or 'none'}. Name one "
+                        "of those, or leave the weight empty for an unweighted "
+                        "sample")
+                all_w = stored[weight].astype(np.float64)
+                w = all_w[sel["row"]]
                 bad = ~np.isfinite(w) | (w <= 0)
                 if bad.any():
                     raise CosmicError(
                         f"{path.name}: {int(bad.sum())} of {len(w)} selected "
                         f"events have a '{weight}' weight that is not a finite "
                         f"positive number (e.g. {w[bad][0]!r})")
-                sum_all_w += float(wt["w"].sum())
-                n_all += len(wt["w"])
+                sum_all_w += float(all_w.sum())
+                n_all += len(all_w)
             else:
-                split = split_weight_values(path)
-                if split.size and np.any(split != 1.0):
+                split = stored.get(SPLIT_WEIGHT, np.ones(0))
+                if np.any(split != 1.0):
                     raise CosmicError(
                         f"{path.name} is a split sample: its events carry "
                         f"{SPLIT_WEIGHT} weights other than 1 (e.g. "
@@ -291,28 +209,23 @@ def load_sample(groups: dict[str, list[Path]], weight: str, reduce) -> dict:
             part.update(w=w, rate_w=w / lt["livetime_s"],
                         dataset_index=np.full(len(w), index, np.int64))
             parts.append(part)
-            keys.append(np.stack([part["dataset_index"],
-                                  part["run"].astype(np.int64),
-                                  part["subrun"].astype(np.int64),
-                                  part["event"].astype(np.int64) // FAMILY_STRIDE],
-                                 axis=1))
         datasets[dataset] = {
-            "files": [p.name for p in paths], "n_files": len(paths),
-            "n_subruns": lt["n_subruns"], "livetime_s": lt["livetime_s"],
-            "n_events": n_events,
-            "mean_w": sum_all_w / n_all if weight and n_all else 1.0}
+            "n_files": len(paths), "n_subruns": lt["n_subruns"],
+            "livetime_s": lt["livetime_s"], "n_events": n_events,
+            "mean_w": sum_all_w / n_all if n_all else 1.0}
     cat = {k: np.concatenate([part[k] for part in parts])
            for k in SAMPLE_KEYS + ("w", "rate_w", "dataset_index")}
-    if weight:
-        _, group = np.unique(np.concatenate(keys), axis=0, return_inverse=True)
-        group = group.reshape(-1).astype(np.int64)
-    else:
-        group = np.arange(len(cat["w"]), dtype=np.int64)
+    stride = FAMILY_STRIDE if weight == SPLIT_WEIGHT else 1
+    _, group = np.unique(
+        np.stack([cat["dataset_index"], cat["run"].astype(np.int64),
+                  cat["subrun"].astype(np.int64),
+                  cat["event"].astype(np.int64) // stride], axis=1),
+        axis=0, return_inverse=True)
     ev = {k: cat[k] for k in SAMPLE_KEYS}
     ev["n_events"] = sum(ds["n_events"] for ds in datasets.values())
     return {"ev": ev, "w": cat["w"], "rate_w": cat["rate_w"],
-            "dataset_index": cat["dataset_index"], "group": group,
-            "datasets": datasets}
+            "dataset_index": cat["dataset_index"],
+            "group": group.reshape(-1).astype(np.int64), "datasets": datasets}
 
 
 def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> dict:
@@ -323,8 +236,7 @@ def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> 
     if w.size == 0:
         return {"sum_w": 0.0, "rate_rel_err": -1.0, "n_eff": 0.0,
                 "n_tracks": 0, "max_weight_share": 0.0}
-    _, label = np.unique(g, return_inverse=True)
-    per_group = np.bincount(label.reshape(-1), weights=w)
+    per_group = np.bincount(g, weights=w)
     sum_w = float(w.sum())
     squares = float((per_group ** 2).sum())
     return {"sum_w": sum_w, "rate_rel_err": float(np.sqrt(squares) / sum_w),
@@ -342,9 +254,8 @@ def cosmic_paths(source: str) -> list[Path]:
     """The EventNtuple files cosmic_source names on disk: comma-separated
     entries, each a .root file, a directory (its *.root files) or a glob;
     sorted by name and without repeats, as a dataset's files are. Two
-    different paths with the same file name are refused: the livetime is
-    looked up in SAM by file name, so a copy would be read twice but
-    counted once."""
+    different paths with the same file name are refused: a copy would be
+    counted twice."""
     paths: set[Path] = set()
     for entry in (e.strip() for e in source.split(",")):
         if not entry:
@@ -374,8 +285,7 @@ def cosmic_paths(source: str) -> list[Path]:
         name, where = sorted(repeated.items())[0]
         raise CosmicError(
             f"cosmic_source names {len(repeated)} file name(s) more than once "
-            f"(e.g. {name} at {' and '.join(where)}); each file's livetime is "
-            "counted by name, so name each file once")
+            f"(e.g. {name} at {' and '.join(where)}); name each file once")
     return sorted(paths, key=lambda p: p.name)
 
 
@@ -423,7 +333,7 @@ def cosmic_spectrum(p: np.ndarray, w: np.ndarray, like, shape: str,
     carries), spread evenly per MeV/c; measured: the tracks binned as they
     are, weighted. rate_per_mev is the rate scored: for measured, S with no
     floor. upper_limit says the floor set it. For one unweighted dataset
-    (every w equal to unit) this is max(n, 2.303) x weight, as before.
+    (every w equal to unit) this is max(n, 2.303) x weight.
     """
     lo, hi = COSMIC_FLAT_RANGE
     p, w = np.asarray(p, np.float64), np.asarray(w, np.float64)

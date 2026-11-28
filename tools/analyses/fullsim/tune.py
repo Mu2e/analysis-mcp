@@ -29,7 +29,7 @@ The table's rows:
   track of each event whose track a cosmic made, of every species, flat in
   momentum over 100-110 MeV/c and scaled to the window's width, as the
   macro treats them. Each track stands for (on-spill time / the sample's
-  CRY livetime) run tracks.
+  stored livetime) run tracks.
 
 The momentum window and the cuts alternate: the window is chosen for the
 seed cuts, the cuts for that window, the window again for the cuts, and the

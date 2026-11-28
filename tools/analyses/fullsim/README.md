@@ -18,7 +18,7 @@ computed.
 | `eventntuple.py` | the branch set and reader (`read_eventntuple`), trigger paths, surface ids and process codes, and `origin_codes`: what made each event's first track |
 | `normalization.py` | stopped mu- per POT from the stop chain's stage efficiencies, computed from their SAM datasets as `CreateSimEfficiency.sh` does (`sim_efficiencies`, `stopped_muons_per_pot`), and the captures/DIO per stopped mu-, as Production's `normalizations.py` |
 | `provenance.py` | events generated to make a file: `dh.gencount` of its nearest SAM ancestor that has one (`generated_events`) |
-| `cosmics.py` | the cosmic background, shared by `fullsim_sensitivity` and `cosmic_rate`: the cosmic mix matching the inputs (`cosmic_datasets_for`), the files grouped by dataset (`dataset_groups`), each dataset's livetime as its ntuples store it (`read_livetime`), the event weights (`read_event_weights`, `join_weights`), the sample with each event's rate weight and error group (`load_sample`, `count_summary`), which events count (`cosmic_counts`) and the spectrum the scan sees (`cosmic_spectrum`) |
+| `cosmics.py` | the cosmic background, shared by `fullsim_sensitivity` and `cosmic_rate`: the cosmic mix matching the inputs (`cosmic_datasets_for`), the files grouped by dataset (`dataset_groups`), each dataset's livetime as its ntuples store it (`read_livetime`), the sample with each event's weight, rate weight and error group (`load_sample`, `count_summary`), which events count (`cosmic_counts`) and the spectrum the scan sees (`cosmic_spectrum`) |
 | `tune.py` | the optimize mode's table: the preselection's first track per event, the tuned variables, signal and per-event DIO weights in 0.1 MeV bins, the cosmic rows; the momentum-window scan and the window/cut alternation. The cut search is the shared optimizer `tools/analyses/optimize.py` (M. MacKenzie's port of `optimize_selection_fast.C`, also behind `optimize_selection_ntuple`); `tune.py` converts its cuts to and from that optimizer's `CutVar`s |
 | `cuts.py` | pyfitter's `Analyze.define_cuts` with `run1a_tsda`'s thresholds (`CUT_SETS`, which holds only it), as track-level masks (`cut_masks`), its default cuts and time window, toggling by name, and the cut flow |
 
@@ -58,9 +58,9 @@ result = run_analysis(
     "fullsim_sensitivity",
     output_dir="output/cemix",
     data_files=sorted(glob.glob(f"{D}/*/*/nts.*.root"))[:10],
-    timeout_s=7200,                    # ~6 s per 8k-event file; the 500
-                                       # cosmic files add ~40 min (cosmic_max_files
-                                       # caps them, cosmic_source="rate" skips them)
+    parameters={"cosmic_source": "rate"},   # the flat rate: this campaign's
+                                            # cosmic mix stores no livetime
+    timeout_s=7200,                         # ~6 s per 8k-event file
 )
 print(result.status, result.message)   # message: one-line summary, or the error
 result.metadata["sensitivity"]         # every metric is in metadata
@@ -73,18 +73,12 @@ alone: 20000 events were generated and 8212 reached the ntuple (acceptance
 best window is [103.5, 104.7] MeV/c with S = 5.62, cosmics 1.90 and DIO
 0.0011: S/sqrt(B) = 4.07 (cosmics from the flat rate, as the test runs it).
 
-The run above (first 10 files, default `run1a_tsda` cuts, 540-1650 ns,
-measured cosmics; 41 min on an interactive node) gives efficiency 0.178
-from 35670 CE and, for 1e18 POT, the window [103.5, 104.7] MeV/c with
-S = 5.50, DIO 0.0027 and cosmics 0.705: S/sqrt(B) = 6.53. Those cosmics
-were measured with the livetime taken from SAM (S2 events x a first-stage
-livetime per event), which is gone: the MDC2025au cosmic mix's ntuples
-store no livetime, so `auto` on these files is now refused, and the
-MDC2025be mixes store one 22% too low (made before the Offline fix of
-2026-08-24). Then, its 500 files were 5.72e6 s of cosmics; 272 cosmic
-tracks passed in 100-110 MeV/c, a rate of 4.76e-6 per s per MeV/c (6%
-statistical), 2.7 times below the flat Run-1A number (1.28e-5; cosmics
-1.90, S/sqrt(B) = 3.98 with `cosmic_source` `rate` on the same files).
+The run above (first 10 files, default `run1a_tsda` cuts, 540-1650 ns)
+gives efficiency 0.178 from 35670 CE and, for 1e18 POT, cosmics 1.90 and
+S/sqrt(B) = 3.98. Measuring the cosmics instead (`auto`, dataset names or
+paths) needs a cosmic sample whose ntuples store the livetime: the
+MDC2025au mix matching these files stores none, so `auto` on them is
+refused.
 
 ### Parameters
 
@@ -211,7 +205,7 @@ the selection is also tuned on the inputs:
 | `opt_window_*_mevc`, `opt_seed_window_*_mevc` | the momentum windows |
 | `opt_cut_<var>_low`, `opt_cut_<var>_high` | the tuned cuts; an edge never placed (no cut there) is NaN |
 | `opt_n_ce_rows`, `opt_n_cosmic_rows` | CE and cosmic rows of the table |
-| `opt_cosmic_livetime_s` | the cosmic sample's CRY livetime (s), as `cosmic_livetime_s` |
+| `opt_cosmic_livetime_s` | the cosmic sample's stored livetime (s), as `cosmic_livetime_s` |
 
 The search was checked against the macro itself: on the macro's own
 in-memory table for `st37plus6up6dn` (dumped from it), the port finds S/sqrt(B)
@@ -295,19 +289,11 @@ synthetic events. When the CeMLeadingLogMix1BB file above is on disk it
 also checks pyfitter's cut flow, the measured efficiency, the window and
 the acceptance and `upstream_eff` scaling on it (with `n_generated`
 given and `cosmic_source` `rate`, so it needs no network). The cosmic
-tests cover finding the cosmic mix from the CE mix's name (and a catalog
-out of reach not being taken for a missing dataset), grouping files by
-dataset (the same sample twice refused), the stored livetime (a subrun
-listed twice, a file storing none or a non-positive value refused;
-datasets may share subrun numbers), event weights and their errors (copies
-of one input event counted once), which tracks count, the flat and
-measured spectra and the 2.303 floor (unchanged for one unweighted
-dataset), two weighted datasets adding, `cosmic_max_files` per dataset,
-optimize refusing a weighted or multi-dataset sample, path sources
-(repeated file names refused), `measure_cosmics` with the event reads
-faked (the CE thresholds and time window reach the cosmics, the CE files
-are refused as cosmics), a fake cosmic spectrum reaching
-`cosmic_background` through a full run, and bad settings refused before
+tests cover finding the cosmic mix from the CE mix's name, grouping files
+by dataset, the stored livetime and what is refused (a subrun listed twice,
+no value or a non-positive one), event weights and their errors, which
+tracks count, the flat and measured spectra with the 2.303 floor, datasets
+adding, `cosmic_max_files`, path sources, and bad settings refused before
 any file is read. One test runs `auto` on the real CE file and expects the
 MDC2025au cosmic mix refused for storing no livetime; it skips only when
 SAM or the files cannot be reached. The optimize mode's search is tested on toy events through the
