@@ -7194,6 +7194,127 @@ def test_cosmic_datasets_may_share_subrun_numbers(tmp_dir):
 
 
 
+def _sel(subrun_events, p=104.0, t=900.0):
+    """reduce_data-like output for selected cosmic events (subrun, event)."""
+    from tools.analyses.fullsim.eventntuple import ORIGIN_COSMIC
+    se = np.array(subrun_events, np.int64).reshape(-1, 2)
+    n = len(se)
+    return {"p": np.full(n, p), "t": np.full(n, t), "origin": np.full(n, ORIGIN_COSMIC),
+            "run": np.full(n, 1430), "subrun": se[:, 0], "event": se[:, 1],
+            "n_events": n + 1}
+
+
+def _weights(subrun_events, w):
+    se = np.array(subrun_events, np.int64).reshape(-1, 2)
+    return {"run": np.full(len(se), 1430), "subrun": se[:, 0], "event": se[:, 1],
+            "w": np.array(w, np.float64)}
+
+
+def test_cosmic_weights_name_what_the_file_has(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    assert cosmics.weight_member(("nwts", "PBIWeight", "FamilySplit"), "FamilySplit",
+                                 "x.root") == "FamilySplit"
+    for needle in ("PBIWeight", "FamilySplit", "x.root"):
+        expect_cosmic_error(lambda: cosmics.weight_member(("nwts", "PBIWeight"),
+                                                          "FamilySplit", "x.root"), needle)
+    path = Path(tmp_dir) / "nts.me.Cos.c.001430_00000000.root"
+    _write_cosmic_ntuple(path, [0], events=[(0, 1)])     # no evtwt. branch
+    for needle in (path.name, "evtwt"):
+        expect_cosmic_error(lambda: cosmics.read_event_weights(path, "FamilySplit"), needle)
+
+
+def test_cosmic_join_weights_by_run_subrun_event():
+    from tools.analyses.fullsim import cosmics
+    wt = _weights([(0, 5), (0, 6), (1, 5)], [0.01, 0.1, 0.97])
+    sel = {"run": np.array([1430, 1430]), "subrun": np.array([1, 0]), "event": np.array([5, 6])}
+    assert np.allclose(cosmics.join_weights(sel, wt), [0.97, 0.1])
+    missing = {"run": np.array([1430]), "subrun": np.array([3]), "event": np.array([5])}
+    expect_cosmic_error(lambda: cosmics.join_weights(missing, wt), "no weight")
+
+
+def _two_dataset_sample(tmp_dir, weight, weights_by_file, sel_by_file):
+    from tools.analyses.fullsim import cosmics
+    d = Path(tmp_dir)
+    a = d / "nts.me.CosSplit.c1.001430_00000000.root"
+    b = d / "nts.me.CosSplitDecay.c1.001430_00000000.root"
+    _write_cosmic_ntuple(a, [0], livetime=100.0)
+    _write_cosmic_ntuple(b, [0], livetime=10.0)
+    groups = cosmics.dataset_groups([a, b])
+
+    def read_event_weights(path, member):
+        assert member == weight
+        return weights_by_file[path.name]
+    with _patched(cosmics, read_event_weights=read_event_weights):
+        return cosmics.load_sample(groups, weight, lambda path: sel_by_file[path.name])
+
+
+def test_cosmic_sample_weights_each_event_by_its_datasets_livetime(tmp_dir):
+    A, B = "nts.me.CosSplit.c1.root", "nts.me.CosSplitDecay.c1.root"
+    fa, fb = "nts.me.CosSplit.c1.001430_00000000.root", "nts.me.CosSplitDecay.c1.001430_00000000.root"
+    # A: two copies of one input event (4001, 4002) and an unselected one;
+    # B: the same event numbers, another dataset
+    s = _two_dataset_sample(
+        tmp_dir, "FamilySplit",
+        {fa: _weights([(0, 4001), (0, 4002), (0, 9)], [0.5, 0.25, 0.375]),
+         fb: _weights([(0, 4001)], [0.1])},
+        {fa: _sel([(0, 4001), (0, 4002)]), fb: _sel([(0, 4001)])})
+    assert np.allclose(s["w"], [0.5, 0.25, 0.1])
+    assert np.allclose(s["rate_w"], [0.005, 0.0025, 0.01])
+    assert s["group"][0] == s["group"][1] != s["group"][2]
+    assert list(s["datasets"]) == [A, B] and list(s["dataset_index"]) == [0, 0, 1]
+    assert s["datasets"][A]["livetime_s"] == 100.0 and s["datasets"][B]["n_subruns"] == 1
+    assert s["datasets"][A]["files"] == [fa] and s["datasets"][A]["n_files"] == 1
+    assert np.isclose(s["datasets"][A]["mean_w"], 0.375)
+    assert np.isclose(s["datasets"][B]["mean_w"], 0.1)
+    assert s["ev"]["n_events"] == 3 + 2 and len(s["ev"]["p"]) == 3
+
+
+def test_cosmic_sample_unweighted_counts_one_per_event(tmp_dir):
+    fa, fb = "nts.me.CosSplit.c1.001430_00000000.root", "nts.me.CosSplitDecay.c1.001430_00000000.root"
+
+    # no weights given: reading any would fail the test (KeyError)
+    s = _two_dataset_sample(tmp_dir, "", {}, {fa: _sel([(0, 4001), (0, 4002)]),
+                                              fb: _sel([(0, 4001)])})
+    assert np.allclose(s["w"], 1.0) and len(set(s["group"].tolist())) == 3
+    assert np.allclose(s["rate_w"], [0.01, 0.01, 0.1])
+    assert all(ds["mean_w"] == 1.0 for ds in s["datasets"].values())
+
+
+def test_cosmic_copies_of_one_event_count_once_in_the_error():
+    from tools.analyses.fullsim import cosmics
+    every = np.ones(4, bool)
+    c = cosmics.count_summary(np.ones(4), np.array([7, 7, 8, 9]), every)
+    assert c["n_tracks"] == 4 and np.isclose(c["sum_w"], 4.0)
+    assert np.isclose(c["n_eff"], 16 / 6) and np.isclose(c["rate_rel_err"], np.sqrt(6) / 4)
+    assert np.isclose(c["max_weight_share"], 0.25)
+    assert np.isclose(cosmics.count_summary(np.ones(4), np.arange(4), every)["n_eff"], 4.0)
+    none = cosmics.count_summary(np.ones(4), np.arange(4), np.zeros(4, bool))
+    assert none == {"sum_w": 0.0, "rate_rel_err": -1.0, "n_eff": 0.0,
+                    "n_tracks": 0, "max_weight_share": 0.0}
+
+
+def test_cosmic_sample_refuses_an_event_read_twice(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    d = Path(tmp_dir)
+    a0, a1 = (d / f"nts.me.CosSplit.c1.001430_0000000{i}.root" for i in (0, 1))
+    _write_cosmic_ntuple(a0, [0])
+    _write_cosmic_ntuple(a1, [1])
+    groups = cosmics.dataset_groups([a0, a1])
+    same = lambda path: _sel([(0, 7)])                   # noqa: E731
+    for needle in (a0.name, a1.name):
+        expect_cosmic_error(lambda: cosmics.load_sample(groups, "", same), needle)
+
+
+def test_cosmic_sample_refuses_a_bad_weight(tmp_dir):
+    fa, fb = "nts.me.CosSplit.c1.001430_00000000.root", "nts.me.CosSplitDecay.c1.001430_00000000.root"
+    for bad in (0.0, -0.5, float("nan")):
+        expect_cosmic_error(lambda: _two_dataset_sample(
+            tmp_dir, "FamilySplit",
+            {fa: _weights([(0, 1)], [bad]), fb: _weights([(0, 1)], [0.1])},
+            {fa: _sel([(0, 1)]), fb: _sel([(0, 1)])}), "finite positive")
+
+
+
 def main() -> int:
     import tempfile
     import traceback

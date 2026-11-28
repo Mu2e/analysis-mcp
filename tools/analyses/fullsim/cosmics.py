@@ -166,6 +166,159 @@ def read_livetime(paths: list[Path]) -> dict:
     return {"livetime_s": total, "n_subruns": len(first_file)}
 
 
+# --- event weights, the sample and its errors ---------------------------------
+
+# Per-event weights: one leaf-list branch of EventNtuple/ntuple,
+# struct {int32_t nwts; float PBIWeight; float FamilySplit;}.
+EVENT_TREE = "EventNtuple/ntuple"
+WEIGHT_BRANCH = "evtwt."
+# FamilySplitSource numbers the copies of one input event event // 4000, so
+# copies share that label and their errors add linearly.
+FAMILY_STRIDE = 4000
+# What load_sample keeps of each file's selected events.
+SAMPLE_KEYS = ("p", "t", "origin", "run", "subrun", "event")
+
+
+def weight_member(members: tuple, name: str, where) -> str:
+    """The member of the event-weight struct to read: `name`, if it is one."""
+    if name not in members:
+        raise CosmicError(
+            f"{where}: its {WEIGHT_BRANCH} weights have no '{name}'; the file "
+            f"has: {', '.join(members) or 'none'}. Name one of those, or leave "
+            "the weight empty for an unweighted sample")
+    return name
+
+
+def read_event_weights(path: Path, member: str) -> dict:
+    """run, subrun, event and the weight `member` (w) of every event of the
+    file's EventNtuple tree."""
+    import uproot
+
+    try:
+        rootfile = uproot.open(path)
+    except Exception as exc:
+        raise CosmicError(f"{path}: cannot be opened as a ROOT file ({exc})")
+    with rootfile:
+        try:
+            tree = rootfile[EVENT_TREE]
+        except KeyError:
+            raise CosmicError(f"{path.name}: no {EVENT_TREE} tree") from None
+        if WEIGHT_BRANCH not in tree.keys():
+            raise CosmicError(
+                f"{path.name}: {EVENT_TREE} has no {WEIGHT_BRANCH} branch, so it "
+                f"carries no '{member}' weight. Is it a weighted (split) "
+                "sample? Leave the weight empty for an unweighted one")
+        weights = tree[WEIGHT_BRANCH].array(library="np")
+        ids = tree.arrays(["run", "subrun", "event"], library="np")
+    member = weight_member(tuple(weights.dtype.names or ()), member, path.name)
+    return {"run": ids["run"], "subrun": ids["subrun"], "event": ids["event"],
+            "w": weights[member].astype(np.float64)}
+
+
+def join_weights(sel: dict, wt: dict) -> np.ndarray:
+    """The weight of each selected event (sel: run, subrun, event arrays),
+    looked up by (run, subrun, event) in wt."""
+    lookup = dict(zip(zip(wt["run"].tolist(), wt["subrun"].tolist(),
+                          wt["event"].tolist()), wt["w"].tolist()))
+    if len(lookup) != len(wt["w"]):
+        raise CosmicError("the weights list some (run, subrun, event) more than "
+                          "once, so an event's weight is ambiguous")
+    out = np.empty(len(sel["run"]), np.float64)
+    keys = zip(sel["run"].tolist(), sel["subrun"].tolist(), sel["event"].tolist())
+    for i, key in enumerate(keys):
+        try:
+            out[i] = lookup[key]
+        except KeyError:
+            raise CosmicError(
+                f"selected event run {key[0]} subrun {key[1]} event {key[2]} has "
+                "no weight in the file it came from") from None
+    return out
+
+
+def load_sample(groups: dict[str, list[Path]], weight: str, reduce) -> dict:
+    """A cosmic sample from its files grouped by dataset (dataset_groups):
+    each file's selected events (reduce(path), reduce_data's output), their
+    event weight w (1 unweighted) and rate weight (w over the livetime of
+    their dataset, per second; datasets add), and the label their errors are
+    grouped by: copies of one input event (FamilySplit) share one."""
+    parts, keys, datasets = [], [], {}
+    for index, (dataset, paths) in enumerate(groups.items()):
+        lt = read_livetime(paths)
+        if lt["n_subruns"] == 0:
+            raise CosmicError(f"{dataset}: its files list no subruns, so there "
+                              "is no livetime to divide by")
+        seen: dict[tuple, Path] = {}
+        sum_all_w, n_all, n_events = 0.0, 0, 0
+        for path in paths:
+            sel = reduce(path)
+            n_events += int(sel["n_events"])
+            for key in zip(sel["run"].tolist(), sel["subrun"].tolist(),
+                           sel["event"].tolist()):
+                other = seen.setdefault(key, path)
+                if other is not path:
+                    raise CosmicError(
+                        f"run {key[0]} subrun {key[1]} event {key[2]} is in both "
+                        f"{other.name} and {path.name}: an input is repeated "
+                        "(passed twice, or a recovery output next to the "
+                        "original). Pass each file once")
+            if weight:
+                wt = read_event_weights(path, weight)
+                w = join_weights(sel, wt)
+                bad = ~np.isfinite(w) | (w <= 0)
+                if bad.any():
+                    raise CosmicError(
+                        f"{path.name}: {int(bad.sum())} of {len(w)} selected "
+                        f"events have a '{weight}' weight that is not a finite "
+                        f"positive number (e.g. {w[bad][0]!r})")
+                sum_all_w += float(wt["w"].sum())
+                n_all += len(wt["w"])
+            else:
+                w = np.ones(len(sel["p"]))
+            part = {k: np.asarray(sel[k]) for k in SAMPLE_KEYS}
+            part.update(w=w, rate_w=w / lt["livetime_s"],
+                        dataset_index=np.full(len(w), index, np.int64))
+            parts.append(part)
+            keys.append(np.stack([part["dataset_index"],
+                                  part["run"].astype(np.int64),
+                                  part["subrun"].astype(np.int64),
+                                  part["event"].astype(np.int64) // FAMILY_STRIDE],
+                                 axis=1))
+        datasets[dataset] = {
+            "files": [p.name for p in paths], "n_files": len(paths),
+            "n_subruns": lt["n_subruns"], "livetime_s": lt["livetime_s"],
+            "n_events": n_events,
+            "mean_w": sum_all_w / n_all if weight and n_all else 1.0}
+    cat = {k: np.concatenate([part[k] for part in parts])
+           for k in SAMPLE_KEYS + ("w", "rate_w", "dataset_index")}
+    if weight:
+        _, group = np.unique(np.concatenate(keys), axis=0, return_inverse=True)
+        group = group.reshape(-1).astype(np.int64)
+    else:
+        group = np.arange(len(cat["w"]), dtype=np.int64)
+    ev = {k: cat[k] for k in SAMPLE_KEYS}
+    ev["n_events"] = sum(ds["n_events"] for ds in datasets.values())
+    return {"ev": ev, "w": cat["w"], "rate_w": cat["rate_w"],
+            "dataset_index": cat["dataset_index"], "group": group,
+            "datasets": datasets}
+
+
+def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> dict:
+    """The weighted count of the events `inside` and its error: copies of one
+    input event (one group) are correlated, so their weights add before
+    squaring. n_eff, the effective number of tracks, is 1 / rate_rel_err**2."""
+    w, g = np.asarray(rate_w)[inside], np.asarray(group)[inside]
+    if w.size == 0:
+        return {"sum_w": 0.0, "rate_rel_err": -1.0, "n_eff": 0.0,
+                "n_tracks": 0, "max_weight_share": 0.0}
+    _, label = np.unique(g, return_inverse=True)
+    per_group = np.bincount(label.reshape(-1), weights=w)
+    sum_w = float(w.sum())
+    squares = float((per_group ** 2).sum())
+    return {"sum_w": sum_w, "rate_rel_err": float(np.sqrt(squares) / sum_w),
+            "n_eff": sum_w ** 2 / squares, "n_tracks": int(w.size),
+            "max_weight_share": float(w.max() / sum_w)}
+
+
 def is_path_source(source: str) -> bool:
     """Whether cosmic_source names files on disk rather than a dataset:
     a path has a '/', which no SAM dataset name does."""
