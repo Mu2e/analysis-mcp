@@ -3412,24 +3412,6 @@ def test_fullsim_auto_takes_the_first_cosmic_mix_the_catalog_has(tmp_dir):
         catalog.CLIENT = real
 
 
-def test_fullsim_s1_livetime_is_decoded_from_the_streamed_products():
-    """uproot reads these classes misaligned; the raw layout gives the
-    subrun's 29.6 s for 130010 events, near the dataset's tau."""
-    from tools.analyses.fullsim import cosmics
-    livetime, count = cosmics.decode_s1_subrun(S1_LIVETIME_BYTES, S1_GENCOUNT_BYTES)
-    assert count == 130010 and np.isclose(livetime, 29.605, atol=1e-3)
-    tau = cosmics.S1_LIVETIME_PER_EVENT["sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.art"]
-    assert abs(livetime / count / tau - 1) < 0.01
-    assert cosmics.livetime_per_event(
-        "sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.001430_00004843.art") == tau
-    try:
-        cosmics.livetime_per_event("sim.mu2e.CosmicCORSIKA.MDC2026a.001430_00000000.art")
-    except cosmics.CosmicError as exc:
-        assert "cosmic_livetime_per_event" in str(exc)
-    else:
-        raise AssertionError("no error for an unmeasured S1 dataset")
-
-
 def _cosmic_chain():
     """nts -> mcs (gencount 50M) -> dig -> dts -> S1, as SAM has the
     CosmicSignalMix1BB chain, for two nts files."""
@@ -3447,56 +3429,41 @@ def _cosmic_chain():
     return records
 
 
-def test_fullsim_cosmic_livetime_counts_the_s2_events_behind_each_file():
-    from tools.analyses.fullsim import provenance
-    records = _cosmic_chain()
-    asked = []
-
-    def fetch_many(names):
-        asked.append(len(names))
-        return [records[n] for n in names]
-
-    names = [n for n in records if n.startswith("nts.")]
-    assert provenance.generated_events_bulk(names, fetch_many) == {n: 50000000 for n in names}
-    assert asked == [2, 2]          # a bulk request per generation
-    assert provenance.root_ancestor(names[0], records.__getitem__) == "sim.s1"
-    records["mcs.mu2e.CosmicSignalMix1BB.v1.001430_00000000.art"].pop("dh.gencount")
-    try:
-        provenance.generated_events_bulk(names, fetch_many)
-    except provenance.ProvenanceError as exc:
-        assert "no dh.gencount" in str(exc)
-    else:
-        raise AssertionError("no error without a gencount")
-
-
 def test_fullsim_cosmic_spectrum_is_flat_at_the_measured_count():
     from tools.analyses.fullsim import cosmics
     from tools.spectrum import Spectrum
     like = Spectrum.from_values(np.zeros(0), *fs_sens.SIGNAL_BINNING).rebin(2)
-    p = np.array([95.0, 101.0, 104.0, 109.9, 112.0])   # 3 in 100-110
-    flat = cosmics.cosmic_spectrum(p, 0.5, like, "flat")
+
+    def spectrum(p, shape, w=0.5, unit=0.5):
+        p = np.asarray(p, float)
+        return cosmics.cosmic_spectrum(p, np.full(len(p), w), like, shape, unit)
+    p = [95.0, 101.0, 104.0, 109.9, 112.0]                # 3 in 100-110
+    flat = spectrum(p, "flat")
     assert flat["n_flat_range"] == 3 and not flat["upper_limit"]
     assert np.allclose(flat["values"], 3 * 0.5 / 10 * like.width)
-    measured = cosmics.cosmic_spectrum(p, 0.5, like, "measured")
+    measured = spectrum(p, "measured")
     assert np.isclose(measured["values"].sum(), 5 * 0.5)
-    none = cosmics.cosmic_spectrum(np.array([95.0]), 0.5, like, "flat")
+    none = spectrum([95.0], "flat")
     assert none["upper_limit"] and np.isclose(
         none["values"].sum(), cosmics.ZERO_COUNT_UPPER_LIMIT * 0.5 / 10 * like.width * like.nbins)
     # the rate never falls as tracks are seen: one or two score the limit too
-    rates = [cosmics.cosmic_spectrum(np.full(n, 104.0), 0.5, like, "flat")["rate_per_mev"]
-             for n in range(5)]
+    rates = [spectrum(np.full(n, 104.0), "flat")["rate_per_mev"] for n in range(5)]
     assert rates == sorted(rates) and rates[0] == rates[1] == rates[2] < rates[3]
-    assert cosmics.cosmic_spectrum(np.full(2, 104.0), 0.5, like, "flat")["upper_limit"]
-    assert not cosmics.cosmic_spectrum(np.full(3, 104.0), 0.5, like, "flat")["upper_limit"]
+    assert spectrum(np.full(2, 104.0), "flat")["upper_limit"]
+    assert not spectrum(np.full(3, 104.0), "flat")["upper_limit"]
+    # weighted: the floor is 2.303 tracks of the unit weight given
+    heavy = cosmics.cosmic_spectrum(np.array([104.0]), np.array([0.1]), like, "flat", 2.0)
+    assert heavy["upper_limit"] and np.isclose(heavy["rate_per_mev"], 2.303 * 2.0 / 10)
+    light = cosmics.cosmic_spectrum(np.array([104.0]), np.array([5.0]), like, "flat", 2.0)
+    assert not light["upper_limit"] and np.isclose(light["rate_per_mev"], 5.0 / 10)
     # measured: the rate reported is the one scored, with no floor
-    empty = cosmics.cosmic_spectrum(np.array([95.0]), 0.5, like, "measured")
+    empty = spectrum([95.0], "measured")
     assert empty["rate_per_mev"] == 0.0 and not empty["upper_limit"]
     assert np.isclose(measured["rate_per_mev"], 3 * 0.5 / 10)
     # the range is [100, 110), as tune.cosmic_rows has it
-    edge = cosmics.cosmic_spectrum(np.array([100.0, 110.0]), 1.0, like, "flat")
-    assert edge["n_flat_range"] == 1
+    assert spectrum([100.0, 110.0], "flat", w=1.0, unit=1.0)["n_flat_range"] == 1
     try:
-        cosmics.cosmic_spectrum(p, 0.5, like, "smooth")
+        spectrum(p, "smooth")
     except cosmics.CosmicError as exc:
         assert "cosmic_shape" in str(exc)
     else:
@@ -3527,12 +3494,6 @@ def test_fullsim_measured_cosmics_replace_the_flat_rate():
     assert np.array_equal(given["signal"].values, flat["signal"].values)
 
 
-# The first three CosmicSignalMix1BB MDC2025au files against the CE mix
-# file, 1e18 POT: 2.303 (the floor; 2 seen) x 3.0865 weight / 10 MeV/c over
-# the [103.5, 104.7] window, and S = 5.615 over sqrt(that + DIO 0.0011).
-COSMIC_MIX_BACKGROUND = 0.99515
-COSMIC_MIX_SENSITIVITY = 5.6260
-
 # What the real-mix test may skip on: SAM or metacat out of reach, or the
 # cosmic files on tape. Any other failure is a failure.
 UNREACHABLE = ("cannot list dataset", "not staged", "cannot read the SAM metadata",
@@ -3540,14 +3501,13 @@ UNREACHABLE = ("cannot list dataset", "not staged", "cannot read the SAM metadat
 
 
 def test_fullsim_measures_cosmics_on_the_cosmic_mix(tmp_dir):
-    """The first three files of the official cosmic mix next to the CE mix
-    file: 50M S2 events each at the MDC2025ab S1 tau (needs SAM for the
-    livetime). The counts are this sample's, so a change to the cuts, the
-    time window or the weighting that reaches the cosmics shows here."""
+    """'auto' on the CE mix file finds its official cosmic mix (MDC2025au),
+    whose ntuples store no cosmic livetime: refused, saying so (needs SAM to
+    find the mix)."""
     if not CE_MIX_FILE.exists():
         print("     (skipped: CE mix file not on disk)")
         return
-    from tools.analyses.fullsim import cosmics, normalization as norm
+    from tools.analyses.fullsim import normalization as norm
     params = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT,
               "cosmic_max_files": 3}
     result = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
@@ -3555,32 +3515,8 @@ def test_fullsim_measures_cosmics_on_the_cosmic_mix(tmp_dir):
     if result.status != "success" and any(m in result.message for m in UNREACHABLE):
         print(f"     (skipped: {result.message[:100]})")
         return
-    assert result.status == "success", result.message
-    md = result.metadata
-    tau = cosmics.S1_LIVETIME_PER_EVENT["sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.art"]
-    sample = md["cosmic_sample"]
-    assert sample["dataset"] == "nts.mu2e.CosmicSignalMix1BB.MDC2025au_best_v1_1-001.root"
-    assert md["n_cosmic_files"] == 3 and len(sample["files"]) == 3
-    assert sample["s2_events"] == 3 * 50000000
-    assert np.isclose(md["cosmic_livetime_s"], 3 * 50000000 * tau)
-    onspill = 1e18 / 1.6e7 * 1.695e-6
-    assert np.isclose(md["cosmic_weight"], onspill / md["cosmic_livetime_s"])
-    # 24894 events; 7 cosmic tracks pass run1a_tsda in 540-1650 ns, 2 of
-    # them in 100-110 MeV/c: fewer than 2.303, so the limit is scored
-    assert md["n_cosmic_events"] == 24894
-    assert (md["n_cosmic_counted"], md["n_cosmic_flat_range"]) == (7, 2)
-    assert md["cosmic_upper_limit"] == 1.0
-    assert np.isclose(md["cosmic_rate_per_s_per_mev"],
-                      cosmics.ZERO_COUNT_UPPER_LIMIT / md["cosmic_livetime_s"] / 10)
-    assert np.isclose(md["cosmic_background"], COSMIC_MIX_BACKGROUND, rtol=1e-4)
-    assert np.isclose(md["sensitivity"], COSMIC_MIX_SENSITIVITY, rtol=1e-4)
-    # the measured cosmics are what the window sees: the flat rate on the
-    # same file gives another answer
-    flat = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
-                        output_dir=tmp_dir, parameters={**params, "cosmic_source": "rate"})
-    assert flat.status == "success", flat.message
-    assert not np.isclose(flat.metadata["cosmic_background"], md["cosmic_background"])
-    assert not np.isclose(flat.metadata["sensitivity"], md["sensitivity"])
+    assert result.status == "error", result.message
+    assert "no stored cosmic livetime" in result.message, result.message
 
 
 def _fake_cosmic_files(tmp_dir, names=("nts.a.root", "nts.b.root", "nts.c.root")):
@@ -3603,50 +3539,138 @@ def _patched(module, **fakes):
             setattr(module, k, v)
 
 
-def test_fullsim_measure_cosmics_uses_the_ce_cuts_window_and_livetime(tmp_dir):
-    """measure_cosmics with the file reads and SAM faked: it reduces with the
-    thresholds it is given, counts only in-time cosmics, takes the S2 events
-    from SAM times the tau given, and refuses the CE files as cosmics."""
-    from tools.analyses.fullsim import cosmics
+def _cosmic_dataset_files(tmp_dir, description, n, livetime=1.0):
+    """n files of one cosmic dataset nts.me.<description>.c.<seq>.root in
+    <tmp_dir>/cosmics, file i holding subrun i."""
+    d = Path(tmp_dir) / "cosmics"
+    d.mkdir(exist_ok=True)
+    paths = []
+    for i in range(n):
+        path = d / f"nts.me.{description}.c.001430_{i:08d}.root"
+        _write_cosmic_ntuple(path, [i], livetime=livetime)
+        paths.append(path)
+    return paths
+
+
+def _reduce_by_file(evs):
+    """read_eventntuple / reduce_data stand-ins: each file's selected events
+    from evs (file name -> reduce_data-like dict), none for the others."""
+    def read(path, triggers):
+        return {"path": Path(path)}
+
+    def reduce(data, active, trkqual_min, trkpid_min, triggers, cut_set):
+        return evs.get(data["path"].name, _sel([]))
+    return read, reduce
+
+
+# measure_cosmics' arguments after params: CE inputs, cuts, triggers, the
+# time window, 30 s on spill, the thresholds and the cut set.
+COSMIC_ARGS = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
+               30.0, 0.25, 0.75, fs_cuts.CUT_SET)
+
+
+def _cosmic_params(source, **over):
+    return {"cosmic_source": str(source), "cosmic_shape": "flat",
+            "cosmic_max_files": 0, "cosmic_weight": "", **over}
+
+
+def test_fullsim_measure_cosmics_uses_the_ce_cuts_window_and_stored_livetime(tmp_dir):
+    """measure_cosmics reduces with the thresholds it is given, counts only
+    in-time cosmics, divides by the livetime the files store, and refuses
+    the CE files as cosmics."""
     from tools.analyses.fullsim.eventntuple import ORIGIN_COSMIC
-    d = _fake_cosmic_files(tmp_dir)
+    paths = _cosmic_dataset_files(tmp_dir, "CosmicSignalMix1BB", 3, livetime=1.0)
     # in time and in range x2, in time out of range, out of time, not a cosmic
-    ev = {"origin": np.array([ORIGIN_COSMIC] * 4 + [166]),
-          "t": np.array([900.0, 1000.0, 900.0, 500.0, 900.0]),
-          "p": np.array([101.0, 105.0, 120.0, 104.0, 104.0]), "n_events": 5}
+    ev = _sel([(0, i) for i in range(5)])
+    ev.update(origin=np.array([ORIGIN_COSMIC] * 4 + [166]),
+              t=np.array([900.0, 1000.0, 900.0, 500.0, 900.0]),
+              p=np.array([101.0, 105.0, 120.0, 104.0, 104.0]))
+    read, reduce = _reduce_by_file({paths[0].name: ev})
     seen = {}
 
-    def reduce_data(data, active, trkqual_min, trkpid_min, triggers, cut_set):
+    def reduce_seen(data, active, trkqual_min, trkpid_min, triggers, cut_set):
         seen["thresholds"] = (trkqual_min, trkpid_min, cut_set)
-        return ev
-    s1 = "sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.001430_00004843.art"
-    with _patched(fs_sens, read_eventntuple=lambda path, triggers: {},
-                  reduce_data=reduce_data, combine=lambda parts: parts[0],
-                  root_ancestor=lambda name: s1,
-                  generated_events_bulk=lambda names: {n: 1000 for n in names}):
-        params = {"cosmic_source": str(d), "cosmic_shape": "flat", "cosmic_max_files": 0,
-                  "cosmic_livetime_per_event": 1e-3, "cosmic_livetime_s": 0.0}
-        args = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
-                30.0, 0.25, 0.75, fs_cuts.CUT_SET)
-        cosmic = fs_sens.measure_cosmics(params, *args)
+        return reduce(data, active, trkqual_min, trkpid_min, triggers, cut_set)
+    params = _cosmic_params(paths[0].parent)
+    with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce_seen):
+        cosmic = fs_sens.measure_cosmics(params, *COSMIC_ARGS)
         assert seen["thresholds"] == (0.25, 0.75, fs_cuts.CUT_SET)
         assert cosmic["n_counted"] == 3 and cosmic["n_flat_range"] == 2
-        # 3 files x 1000 S2 events x the tau given (not the table's)
-        assert cosmic["s2_events"] == 3000 and np.isclose(cosmic["livetime"], 3.0)
-        assert np.isclose(cosmic["weight"], 10.0)
-        assert cosmic["files"] == ["nts.a.root", "nts.b.root", "nts.c.root"]
-        assert cosmic["s1_file"] == s1
-        # tau from the table when none is given
-        table = fs_sens.measure_cosmics({**params, "cosmic_livetime_per_event": 0.0}, *args)
-        assert np.isclose(table["livetime"],
-                          3000 * cosmics.S1_LIVETIME_PER_EVENT[
-                              "sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.art"])
-        try:
-            fs_sens.measure_cosmics(params, ["nts.b.root"], *args[1:])
-        except cosmics.CosmicError as exc:
-            assert "shares files" in str(exc), exc
-        else:
-            raise AssertionError("the inputs were accepted as cosmics")
+        # the livetime the three files store, 1 s each
+        assert np.isclose(cosmic["livetime"], 3.0)
+        assert list(cosmic["datasets"]) == ["nts.me.CosmicSignalMix1BB.c.root"]
+        # each counted cosmic stands for 30 s / 3 s = 10 run events; two in
+        # range are fewer than 2.303, so the floor is scored
+        assert cosmic["upper_limit"]
+        assert np.isclose(cosmic["rate_per_mev"], 2.303 * 10.0 / 10.0)
+        assert cosmic["files"] == [p.name for p in paths]
+        expect_cosmic_error(lambda: fs_sens.measure_cosmics(
+            params, [paths[1].name], *COSMIC_ARGS[1:]), "shares files")
+
+
+def test_fullsim_one_unweighted_dataset_floors_as_before(tmp_dir):
+    """One unweighted dataset floors exactly as before: max(n, 2.303) x the
+    weight of one track (30 s on spill / 3 s of cosmics = 10)."""
+    paths = _cosmic_dataset_files(tmp_dir, "CosmicSignalMix1BB", 3, livetime=1.0)
+    for n, expected in ((0, 2.303), (1, 2.303), (3, 3.0)):
+        read, reduce = _reduce_by_file({paths[0].name: _sel([(0, i) for i in range(n)])})
+        with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce):
+            cosmic = fs_sens.measure_cosmics(_cosmic_params(paths[0].parent), *COSMIC_ARGS)
+        assert np.isclose(cosmic["rate_per_mev"], expected * 10.0 / 10.0), (n, cosmic)
+        assert cosmic["upper_limit"] == (n < 3)
+
+
+def test_fullsim_two_weighted_datasets_add(tmp_dir):
+    """A main and a decay stream: each event counts its weight over its own
+    stream's livetime, and the two rates add."""
+    from tools.analyses.fullsim import cosmics
+    main = _cosmic_dataset_files(tmp_dir, "CosSplit", 1, livetime=100.0)
+    decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 1, livetime=10.0)
+    read, reduce = _reduce_by_file({main[0].name: _sel([(0, 1), (0, 2)]),
+                                    decay[0].name: _sel([(0, 1)])})
+    weights = {main[0].name: _weights([(0, 1), (0, 2)], [0.5, 0.5]),
+               decay[0].name: _weights([(0, 1)], [0.1])}
+    params = _cosmic_params(f"{main[0]},{decay[0]}", cosmic_shape="measured",
+                            cosmic_weight="FamilySplit")
+    args = COSMIC_ARGS[:4] + (1000.0,) + COSMIC_ARGS[5:]
+    with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce), \
+            _patched(cosmics, read_event_weights=lambda path, member: weights[path.name]):
+        cosmic = fs_sens.measure_cosmics(params, *args)
+    # 1000 s x (1.0 / 100 s + 0.1 / 10 s) = 20 run events, over 10 MeV/c
+    assert np.isclose(cosmic["rate_per_mev"], 2.0)
+    assert np.isclose(cosmic["values"].sum(), 20.0)
+    assert len(cosmic["datasets"]) == 2 and np.isclose(cosmic["livetime"], 110.0)
+    m = fs_sens.cosmic_metrics(cosmic)
+    assert m["n_cosmic_datasets"] == 2.0 and m["n_cosmic_counted"] == 3.0
+    # main's two events are copies of one input event (event // 4000): n_eff 2
+    assert np.isclose(m["cosmic_n_eff"], 2.0)
+
+
+def test_fullsim_cosmic_max_files_caps_each_dataset(tmp_dir):
+    main = _cosmic_dataset_files(tmp_dir, "CosSplit", 3)
+    decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 3)
+    read, reduce = _reduce_by_file({})
+    with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce):
+        cosmic = fs_sens.measure_cosmics(
+            _cosmic_params(main[0].parent, cosmic_max_files=2), *COSMIC_ARGS)
+    assert cosmic["n_files"] == 4
+    assert [ds["files"] for ds in cosmic["datasets"].values()] == [
+        [p.name for p in main[:2]], [p.name for p in decay[:2]]]
+
+
+def test_fullsim_optimize_refuses_weighted_or_several_cosmic_datasets(tmp_dir):
+    main = _cosmic_dataset_files(tmp_dir, "CosSplit", 1)
+    decay = _cosmic_dataset_files(tmp_dir, "CosSplitDecay", 1)
+    read, reduce = _reduce_by_file({})
+    for source, weight in ((f"{main[0]},{decay[0]}", ""), (str(main[0]), "FamilySplit")):
+        with _patched(fs_sens, read_eventntuple=read, reduce_data=reduce):
+            try:
+                fs_sens.measure_cosmics(_cosmic_params(source, cosmic_weight=weight),
+                                        *COSMIC_ARGS, presel=())
+            except fs_sens.FullsimError as exc:
+                assert "one unweighted cosmic dataset" in str(exc), exc
+            else:
+                raise AssertionError(f"optimize accepted {source} {weight!r}")
 
 
 def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
@@ -3664,9 +3688,11 @@ def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
     def fake(params, names, active, triggers, time_window, onspill, tq, tp, cut_set,
              presel=None):
         return {"dataset": "toy.cosmics", "n_files": 1, "files": ["toy.root"],
-                "s1_file": None, "livetime_per_event": None, "s2_events": None,
-                "livetime": 1.0, "weight": onspill, "n_counted": 1, "n_flat_range": 1,
-                "upper_limit": False, "shape": "flat",
+                "livetime": 1.0, "unit": onspill, "n_eff": 1.0, "rate_rel_err": 1.0,
+                "datasets": {"toy.cosmics": {"files": ["toy.root"], "n_files": 1,
+                                             "n_subruns": 1, "livetime_s": 1.0,
+                                             "n_events": 1, "mean_w": 1.0}},
+                "n_counted": 1, "n_flat_range": 1, "upper_limit": False, "shape": "flat",
                 "ev": {"n_events": 1, "origin": np.zeros(0), "p": np.zeros(0),
                        "t": np.zeros(0)},
                 # a rate a hundred times below what the values say
@@ -3695,8 +3721,9 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
                 ({"cosmic_source": f"{tmp_dir}/missing.root"}, "does not exist"),
                 ({"cosmic_source": "auto"}, "not all SAM file names"),
                 ({"cosmic_rate_per_s_per_mev": 1e-6}, "only with cosmic_source 'rate'"),
-                ({"cosmic_source": str(d), "cosmic_livetime_s": 100.0,
-                  "cosmic_max_files": 2}, "cosmic_max_files"),
+                ({"cosmic_source": "rate,auto"}, "alone"),
+                ({"cosmic_source": "rate", "cosmic_weight": "FamilySplit"}, "cosmic_weight"),
+                ({"cosmic_livetime_s": 100.0}, "cosmic_livetime_s"),
                 ({"cosmic_shape": "smooth"}, "cosmic_shape")):
             r = run_analysis(analysis="fullsim_sensitivity", data_file=str(d / "nts.a.root"),
                              output_dir=tmp_dir, parameters={**base, **params})
@@ -3705,10 +3732,10 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
     # a rate with 'rate', and the default rate with a measurement, are fine
     fs_sens.check_cosmic_source({"cosmic_source": "rate", "cosmic_rate_per_s_per_mev": 1e-6},
                                 [])
+    named = _cosmic_dataset_files(tmp_dir, "CosmicSignalMix1BB", 2)
     fs_sens.check_cosmic_source(
-        {"cosmic_source": str(d), "cosmic_shape": "flat", "cosmic_max_files": 0,
-         "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV,
-         "cosmic_livetime_s": 100.0}, [])
+        {"cosmic_source": str(named[0].parent), "cosmic_shape": "flat", "cosmic_max_files": 0,
+         "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV}, [])
     try:
         fs_sens.check_cosmic_source({"cosmic_source": "auto", "cosmic_shape": "flat",
                                      "cosmic_max_files": 0, "cosmic_rate_per_s_per_mev": 0.0},
@@ -3719,7 +3746,7 @@ def test_fullsim_bad_cosmic_settings_are_refused_before_any_file_is_read(tmp_dir
         raise AssertionError("a rate of 0 with a measured source was accepted")
 
 
-def test_fullsim_cosmic_source_takes_nts_paths(tmp_dir):
+def test_fullsim_cosmic_source_takes_paths_or_dataset_names(tmp_dir):
     from tools.analyses.fullsim import cosmics
     d = Path(tmp_dir) / "cos"
     d.mkdir()
@@ -3754,45 +3781,20 @@ def test_fullsim_cosmic_source_takes_nts_paths(tmp_dir):
         else:
             raise AssertionError(f"no error for {bad}")
 
-    # measure_cosmics on them: SAM unknown -> pointed at cosmic_livetime_s;
-    # given, it is the livetime of them all
-    from tools.analyses.fullsim.eventntuple import ORIGIN_COSMIC
-    from tools.analyses.fullsim.provenance import ProvenanceError
-    ev = {"origin": np.full(4, ORIGIN_COSMIC), "t": np.full(4, 900.0),
-          "p": np.array([101.0, 103.0, 105.0, 120.0]), "n_events": 4}
-
-    def no_sam(name, *a, **k):
-        raise ProvenanceError(f"no SAM record for {name}")
-    patched = {"root_ancestor": no_sam, "generated_events_bulk": no_sam,
-               "read_eventntuple": lambda path, triggers: {},
-               "reduce_data": lambda *a: ev, "combine": lambda parts: parts[0]}
-    originals = {k: getattr(fs_sens, k) for k in patched}
-    for k, v in patched.items():
-        setattr(fs_sens, k, v)
-    try:
-        params = {"cosmic_source": str(d), "cosmic_shape": "flat",
-                  "cosmic_max_files": 0, "cosmic_livetime_per_event": 0.0,
-                  "cosmic_livetime_s": 0.0}
-        args = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
-                100.0, 0.0, 0.0, fs_cuts.CUT_SET)
-        try:
-            fs_sens.measure_cosmics(params, *args)
-        except cosmics.CosmicError as exc:
-            assert "cosmic_livetime_s" in str(exc), exc
-        else:
-            raise AssertionError("no error without SAM or cosmic_livetime_s")
-        cosmic = fs_sens.measure_cosmics({**params, "cosmic_livetime_s": 1000.0}, *args)
-        assert cosmic["n_files"] == 3 and cosmic["livetime"] == 1000.0
-        assert cosmic["files"] == names
-        assert cosmic["weight"] == 0.1 and cosmic["s2_events"] is None
-        assert cosmic["n_flat_range"] == 3 and cosmic["dataset"] == str(d)
-        assert not cosmic["upper_limit"]
-        lines = fs_sens.cosmic_log_lines(cosmic, 1.0, {"onspill_seconds": 100.0,
-                                                       "cosmic_rate_per_mev": 0.0})
-        assert any("cosmic_livetime_s" in line for line in lines)
-    finally:
-        for k, v in originals.items():
-            setattr(fs_sens, k, v)
+    # a value mixing a path with a dataset name: the name is no file
+    expect_cosmic_error(lambda: cosmics.cosmic_paths(f"{d / names[0]},nts.mu2e.X.c.root"),
+                        "does not exist")
+    # 'rate' and 'auto' stand alone
+    for bad in ("rate,auto", "auto,nts.mu2e.X.c.root"):
+        expect_cosmic_error(lambda: fs_sens.check_cosmic_source(
+            {"cosmic_source": bad, "cosmic_shape": "flat", "cosmic_max_files": 0}, []), "alone")
+    # several dataset names are several datasets
+    assert fs_sens.find_cosmic_datasets("nts.mu2e.A.c.root, nts.mu2e.B.c.root", []) == [
+        "nts.mu2e.A.c.root", "nts.mu2e.B.c.root"]
+    # the SAM livetime settings are gone, the weight is new
+    names_spec = {p.name for p in fs_sens.SPEC.parameters}
+    assert "cosmic_weight" in names_spec
+    assert not names_spec & {"cosmic_livetime_s", "cosmic_livetime_per_event"}
 
 
 def test_fullsim_a_bad_cosmic_shape_is_refused_before_any_cosmic_is_read():

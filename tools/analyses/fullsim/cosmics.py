@@ -1,33 +1,28 @@
-"""The cosmic background measured from the official cosmic mix.
+"""The cosmic background measured from cosmic EventNtuple files.
 
 The CE mix (e.g. CeMLeadingLogMix1BB) has a cosmic counterpart made with the
 same digitization, pileup and reconstruction (CosmicSignalMix1BB, same
-configuration). Its events go through the same cuts and time window as the
-CE; the tracks they leave that a cosmic made are the cosmic background, and
-each stands for (on-spill time / simulated cosmic livetime) of the run.
+configuration); a per-design study may bring its own cosmic ntuples instead,
+split into weighted streams. Their events go through the same cuts and time
+window as the CE; the tracks a cosmic made are the cosmic background.
 
-The livetime is not read from the files' CosmicLivetime products. The S2
-resampler stores them truncated by an integer division in
-Mu2eProductMixer::endSubRun (zero, or up to ~25% low, for every resampled
-cosmic sample from 2021 until Offline 52ff4a0d, 2026-08-24, which casts both
-counts to float; samples made after it store a correct livetime), and
-EventNtuple files carry none. It is computed
-from what the S2 resampler was meant to store instead:
+Every file's livetime is the one its ntuple stores per subrun
+(EventNtuple/subrunNtuple cosmicLivetime), summed over the subruns read.
+Stage 2 recomputes it from the events it resampled, so it is right for any
+events per job. Samples made before the Offline fix of 2026-08-24 (52ff4a0d)
+store one that is too low (an integer division in
+Mu2eProductMixer::endSubRun: the official MDC2025be cosmic mixes by 22%),
+and ntuples older than EventNtuple 6.17 store none and are refused.
 
-    livetime = (S2 events resampled) x (S1 livetime / S1 events generated)
-
-The first factor is the cosmic files' dh.gencount in SAM: an S2 job's
-gencount is the events it resampled (500k for CosmicCRYAll MDC2025ap), and
-every later stage sums its parents'. So the gencount of a cosmic mix file's
-mcs parent counts the S2 events behind it, whatever was filtered after. The
-second factor, tau, is a property of the S1 CRY sample (its CRY settings
-and area), measured once from its subrun products (S1_LIVETIME_PER_EVENT;
-read_s1_livetime does it for a new one).
+A sample is one or more datasets (the file name without its sequencer).
+Each is one part of the cosmic flux with its own livetime, so each event
+counts its weight over its own dataset's livetime and the datasets' rates
+add. The weight is a member of the ntuple's evtwt struct (FamilySplit for a
+split sample), 1 when none is named.
 """
 
 import glob
 import re
-import struct
 from pathlib import Path
 
 import numpy as np
@@ -45,15 +40,6 @@ COSMIC_RATE = "rate"
 COSMIC_DESCRIPTIONS = ("CosmicSignal", "CosmicCRYAll")
 MIX_SUFFIX = re.compile(r"(Mix[\w-]+)$")
 
-# S1 livetime per S1 generated event (s), per S1 dataset: summed
-# CosmicLivetime over summed GenEventCount of its subruns.
-# CosmicDSStopsCRYAll.MDC2025ab: 318 subruns (every 50th file, those on
-# disk, 2026-11-19): 2.2882e-4, 0.27% rms per subrun, one CRY setting
-# (area 90000 m^2, 0.05-100000 GeV).
-S1_LIVETIME_PER_EVENT = {
-    "sim.mu2e.CosmicDSStopsCRYAll.MDC2025ab.art": 2.2882e-4,
-}
-
 # shape values: flat at the count in COSMIC_FLAT_RANGE, or as measured.
 SHAPE_FLAT = "flat"
 SHAPE_MEASURED = "measured"
@@ -67,15 +53,6 @@ COSMIC_FLAT_RANGE = COSMIC_FLAT_MEV
 # for want of cosmic statistics, and the rate never falls as tracks are
 # added (one or two tracks count as 2.303 too).
 ZERO_COUNT_UPPER_LIMIT = 2.303
-
-# The subrun products of an S1 CRY file, and their streamed layout after
-# the 10-byte ROOT object header (byte count, version, checksum).
-LIVETIME_BRANCH = ("mu2e::CosmicLivetime_generate__Primary./"
-                   "mu2e::CosmicLivetime_generate__Primary.obj")
-GENCOUNT_BRANCH = ("mu2e::GenEventCount_genCounter__Primary./"
-                   "mu2e::GenEventCount_genCounter__Primary.obj")
-OBJECT_HEADER = 10
-
 
 class CosmicError(RuntimeError):
     """The cosmic sample cannot be used, worded for the caller."""
@@ -390,46 +367,6 @@ def cosmic_datasets_for(input_names: list[str]) -> list[str]:
             for d in COSMIC_DESCRIPTIONS]
 
 
-def decode_s1_subrun(livetime_bytes: bytes, gencount_bytes: bytes) -> tuple[float, int]:
-    """(livetime in s, events generated) of one S1 subrun from its streamed
-    CosmicLivetime (uint64 primaries, then float area, lowE, highE,
-    fluxConstant, livetime) and GenEventCount (uint64 count), big-endian.
-    uproot's own model of these classes reads them misaligned."""
-    *_, livetime = struct.unpack(
-        ">Qfffff", livetime_bytes[OBJECT_HEADER:OBJECT_HEADER + 28])
-    count, = struct.unpack(">Q", gencount_bytes[OBJECT_HEADER:OBJECT_HEADER + 8])
-    return float(livetime), int(count)
-
-
-def read_s1_livetime(paths: list[Path]) -> tuple[float, int]:
-    """Summed livetime (s) and events generated over S1 CRY art files' subruns:
-    their ratio is the dataset's S1_LIVETIME_PER_EVENT."""
-    import uproot
-
-    livetime, generated = 0.0, 0
-    for path in paths:
-        tree = uproot.open(path)["SubRuns"]
-        for i in range(tree[LIVETIME_BRANCH].num_baskets):
-            lt, n = decode_s1_subrun(tree[LIVETIME_BRANCH].basket(i).data.tobytes(),
-                                     tree[GENCOUNT_BRANCH].basket(i).data.tobytes())
-            livetime += lt
-            generated += n
-    return livetime, generated
-
-
-def livetime_per_event(s1_file: str) -> float:
-    """tau for the S1 dataset of SAM file `s1_file`."""
-    dataset = dataset_of(s1_file)
-    if dataset not in S1_LIVETIME_PER_EVENT:
-        raise CosmicError(
-            f"the cosmic sample descends from S1 file {s1_file}, whose "
-            f"dataset {dataset} has no measured livetime per event (known: "
-            f"{', '.join(S1_LIVETIME_PER_EVENT)}). Measure it with "
-            "cosmics.read_s1_livetime on a few of its files (livetime / "
-            "events) and pass it as cosmic_livetime_per_event")
-    return S1_LIVETIME_PER_EVENT[dataset]
-
-
 def cosmic_counts(ev: dict, time_window: tuple[float, float]) -> np.ndarray:
     """Which reduced events are cosmic background: a cosmic made the first
     selected track, inside the time window, with a finite momentum."""
@@ -440,26 +377,32 @@ def cosmic_counts(ev: dict, time_window: tuple[float, float]) -> np.ndarray:
             & np.isfinite(ev["p"]))
 
 
-def cosmic_spectrum(p: np.ndarray, weight: float, like, shape: str) -> dict:
-    """The cosmic count per bin of spectrum `like`, from the cosmic tracks'
-    momenta `p` each standing for `weight` run events.
+def cosmic_spectrum(p: np.ndarray, w: np.ndarray, like, shape: str,
+                    unit: float) -> dict:
+    """The cosmic count per bin of spectrum `like`, from the counted cosmic
+    tracks' momenta `p`, each standing for `w` run events.
 
-    flat: the count in COSMIC_FLAT_RANGE, at least ZERO_COUNT_UPPER_LIMIT,
-    spread evenly per MeV/c; measured: the tracks binned as they are.
-    rate_per_mev is the rate scored: for measured, the tracks in
-    COSMIC_FLAT_RANGE with no floor. upper_limit says the floor set it.
+    flat: the weighted count S in COSMIC_FLAT_RANGE, at least
+    ZERO_COUNT_UPPER_LIMIT tracks of weight `unit` (the weight one track
+    carries), spread evenly per MeV/c; measured: the tracks binned as they
+    are, weighted. rate_per_mev is the rate scored: for measured, S with no
+    floor. upper_limit says the floor set it. For one unweighted dataset
+    (every w equal to unit) this is max(n, 2.303) x weight, as before.
     """
     lo, hi = COSMIC_FLAT_RANGE
-    n_flat = int(((p >= lo) & (p < hi)).sum())
+    p, w = np.asarray(p, np.float64), np.asarray(w, np.float64)
+    in_range = (p >= lo) & (p < hi)
+    n_flat = int(in_range.sum())
+    s = float(w[in_range].sum())
     if shape == SHAPE_FLAT:
-        upper_limit = n_flat < ZERO_COUNT_UPPER_LIMIT
-        per_mev = max(n_flat, ZERO_COUNT_UPPER_LIMIT) * weight / (hi - lo)
+        floor = ZERO_COUNT_UPPER_LIMIT * unit
+        upper_limit = s < floor
+        per_mev = max(s, floor) / (hi - lo)
         values = np.full(like.nbins, per_mev * like.width)
     elif shape == SHAPE_MEASURED:
         upper_limit = False
-        per_mev = n_flat * weight / (hi - lo)
-        values, _ = np.histogram(p, bins=like.edges())
-        values = values * weight
+        per_mev = s / (hi - lo)
+        values, _ = np.histogram(p, bins=like.edges(), weights=w)
     else:
         raise CosmicError(f"cosmic_shape {shape!r} must be '{SHAPE_FLAT}' or "
                           f"'{SHAPE_MEASURED}'")
