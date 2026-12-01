@@ -5,7 +5,7 @@ truth. Today there is one, `fullsim_sensitivity`, the full-simulation
 counterpart of `approx_ce_sensitivity`. It computes the same S/sqrt(B) in
 the best momentum window, with the same DIO background, but measures the
 signal efficiency, shape and detector response from reconstructed CE mixed
-with pileup, after a pyfitter CE-like cut set (`run1a_tsda` with a
+with pileup, after a CE-like cut set (`run1a_v01`, pyfitter's `run1a_tsda`, with a
 540-1650 ns time window), and the cosmic background on the cosmic sample
 `cosmic_source` names (dataset names or files), through the same cuts
 (`cosmic_source` `rate` keeps `approx_ce_sensitivity`'s flat rate).
@@ -20,7 +20,7 @@ computed.
 | `provenance.py` | events generated to make a file: `dh.gencount` of its nearest SAM ancestor that has one (`generated_events`) |
 | `cosmics.py` | the cosmic background, shared by `fullsim_sensitivity` and `cosmic_rate`: the files grouped by dataset (`dataset_groups`), each dataset's livetime as its ntuples store it (`read_livetime`), the sample with each event's weight, rate weight and error group (`load_sample`, `count_summary`), which events count (`cosmic_counts`) and the spectrum the scan sees (`cosmic_spectrum`) |
 | `tune.py` | the optimize mode's table: the preselection's first track per event, the tuned variables, signal and per-event DIO weights in 0.1 MeV bins, the cosmic rows; the momentum-window scan and the window/cut alternation. The cut search is the shared optimizer `tools/analyses/optimize.py` (M. MacKenzie's port of `optimize_selection_fast.C`, also behind `optimize_selection_ntuple`); `tune.py` converts its cuts to and from that optimizer's `CutVar`s |
-| `cuts.py` | pyfitter's `Analyze.define_cuts` with `run1a_tsda`'s thresholds (`CUT_SETS`, which holds only it), as track-level masks (`cut_masks`), its default cuts and time window, toggling by name, and the cut flow |
+| `cuts.py` | pyfitter's `Analyze.define_cuts` with the cut-set versions' thresholds (`CUT_SETS`: versions are added, never edited; one so far, `run1a_v01`), as track-level masks (`cut_masks`), its default cuts and time window, toggling by name, and the cut flow |
 
 The window scan and DIO spectrum are imported from `approx_ce_sensitivity`,
 as is the flat cosmic rate `cosmic_source` `rate` falls back to. The signal and DIO normalization is Production's:
@@ -69,12 +69,12 @@ result.metadata["sensitivity"]         # every metric is in metadata
 
 On `nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root`
 alone: 20000 events were generated and 8212 reached the ntuple (acceptance
-0.41), and 3595 give a CE passing the `run1a_tsda` cuts in 540-1650 ns
+0.41), and 3595 give a CE passing the `run1a_v01` cuts in 540-1650 ns
 (efficiency 0.18). For 1e18 POT (46.7 conversions at R_mue = 1e-13) the
 best window is [103.5, 104.7] MeV/c with S = 5.62, cosmics 1.90 and DIO
 0.0011: S/sqrt(B) = 4.07 (cosmics from the flat rate, as the test runs it).
 
-The run above (first 10 files, default `run1a_tsda` cuts, 540-1650 ns)
+The run above (first 10 files, default `run1a_v01` cuts, 540-1650 ns)
 gives efficiency 0.178 from 35670 CE and, for 1e18 POT, cosmics 1.90 and
 S/sqrt(B) = 3.98. Measuring the cosmics instead (`cosmic_source` dataset
 names or paths) needs a cosmic sample whose ntuples store the livetime: the
@@ -96,15 +96,15 @@ and is refused.
 | `rmue` | 1e-13 | R_mue, relative to capture: the expected CE count is NPOT x `stopped_muons_per_pot` x 0.609 x `rmue`. |
 | `n_generated` | 0 (look up in SAM) | Events generated to make the inputs: the efficiency's denominator. |
 | `upstream_eff` | 1 | An extra efficiency factor for a loss `dh.gencount` does not count. Scales the signal and the DIO. |
-| `cut_set` | `run1a_tsda` | The pyfitter cut set: `run1a_tsda` (Run 1A selection, signed d0 in (-60, 94) mm, TSDA veto), the only one supported; any other name is an error. Sets the thresholds, the default cuts and the default `time_window`. |
-| `time_window` | empty (the cut set's) | `t_low,t_high` (ns) a CE's time at the tracker front must fall in: 540,1650 for `run1a_tsda`. The momentum window is scanned. |
+| `cut_set` | `run1a_v01` | The cut-set version: `run1a_v01` (pyfitter's `run1a_tsda`: Run 1A selection, signed d0 in (-60, 94) mm, TSDA veto), the only one so far; any other name is an error. A version never changes: a new selection is a new version, so a number measured with one keeps its meaning. Sets the thresholds, the default cuts and the default `time_window`. |
+| `time_window` | empty (the cut set's) | `t_low,t_high` (ns) a CE's time at the tracker front must fall in: 540,1650 for `run1a_v01`. The momentum window is scanned. |
 | `trigger_paths` | `apr_TrkDe_80m70p, cpr_TrkDe_80m70p` | Paths for `or_trigger`: an event passes if any of them fired. With or without the `trig_` prefix. A path the file does not record is an error that lists the ones it does. |
 | `enable_cuts`, `disable_cuts` | empty | Comma-separated cut names to add to or drop from the default set. An unknown name is an error that lists the known ones. |
-| `trkqual_min`, `trkpid_min` | -1 (the cut set's) | Thresholds of `good_trkqual` and `good_trkpid`: 0.145, 0.574 for `run1a_tsda`. |
+| `trkqual_min`, `trkpid_min` | -1 (the cut set's) | Thresholds of `good_trkqual` and `good_trkpid`: 0.145, 0.574 for `run1a_v01`. |
 
 ### Cuts
 
-pyfitter's `run1a_tsda` cut set (`VERSION_CUTS['run1a_tsda']` in
+The cut set `run1a_v01` is pyfitter's `run1a_tsda` (`VERSION_CUTS['run1a_tsda']` in
 pyfitter's `config.py`, applied as its `analyze.py` does), in pyfitter's
 order: `has_a_track`, `is_good_track`, `has_trk_front_seg`,
 `is_reco_electron_or_positron`, `has_downstream`, `charge_selection`,
@@ -115,7 +115,7 @@ order: `has_a_track`, `is_good_track`, `has_trk_front_seg`,
 `Track_t::D0Front`) and `no_tsda` (`trk.tsdainter == 0`) are on by
 default. A file without `trk.tsdainter` is refused unless `no_tsda` is
 disabled. On the CE mix file above,
-`run1a_tsda`'s relative cut efficiencies match pyfitter's `au_run1a_tsda`
+`run1a_v01`'s relative cut efficiencies match pyfitter's `au_run1a_tsda`
 cut flow within the file's statistics. Its
 fit ranges, `in_mom_range` (100-110 MeV/c) and `within_t0` (540-1650 ns),
 are available with `enable_cuts` but off by default: here the momentum

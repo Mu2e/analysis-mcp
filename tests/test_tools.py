@@ -2945,16 +2945,16 @@ def test_fullsim_active_cuts_toggle_by_name_and_refuse_unknown_ones():
         raise AssertionError("not_a_cut was accepted")
 
 
-def test_fullsim_run1a_tsda_is_the_default_with_its_thresholds_d0_and_tsda_veto():
-    assert fs_cuts.CUT_SET == "run1a_tsda"
+def test_fullsim_run1a_v01_is_the_default_with_its_thresholds_d0_and_tsda_veto():
+    assert fs_cuts.CUT_SET == "run1a_v01"
     run1a = fs_cuts.DEFAULT_CUTS
-    assert run1a == fs_cuts.default_cuts("run1a_tsda")
+    assert run1a == fs_cuts.default_cuts("run1a_v01")
     # within_d0 after pz_over_pt, no_tsda after no_opa, as pyfitter
     assert run1a.index("within_d0") == run1a.index("pz_over_pt") + 1
     assert run1a.index("no_tsda") == run1a.index("no_opa") + 1
     # the only cut set
-    assert list(fs_cuts.CUT_SETS) == ["run1a_tsda"]
-    assert fs_cuts.CUT_SETS["run1a_tsda"].time_window_ns == (540.0, 1650.0)
+    assert list(fs_cuts.CUT_SETS) == ["run1a_v01"]
+    assert fs_cuts.CUT_SETS["run1a_v01"].time_window_ns == (540.0, 1650.0)
 
     def seg0(**kw):
         return [_seg(0, **kw), _seg(1), _seg(100), _seg(104)]
@@ -2972,6 +2972,34 @@ def test_fullsim_run1a_tsda_is_the_default_with_its_thresholds_d0_and_tsda_veto(
     assert _failed_cuts({"tracks": [_track(segs=seg0(tandip=0.86))]}) == []  # < 0.8787
     t0err = [_seg(0), _seg(1, t0err=0.83), _seg(100), _seg(104)]
     assert _failed_cuts({"tracks": [_track(segs=t0err)]}) == ["within_t0err"]  # 0.81
+
+
+def test_fullsim_old_cut_set_name_is_refused_naming_the_versions():
+    try:
+        fs_cuts.get_cut_set("run1a_tsda")
+    except fs_cuts.CutError as exc:
+        assert "run1a_tsda" in str(exc) and "run1a_v01" in str(exc), exc
+    else:
+        raise AssertionError("run1a_tsda was accepted")
+
+
+def test_fullsim_run1a_v01_default_selection_is_pinned():
+    """A version never changes: an edit to any of this needs a new version."""
+    assert fs_sens.default_selection("run1a_v01") == {
+        "cut_set": "run1a_v01", "trkqual_min": 0.145, "trkpid_min": 0.574,
+        "cuts": ["has_a_track", "is_good_track", "has_trk_front_seg",
+                 "is_reco_electron_or_positron", "has_downstream",
+                 "charge_selection", "or_trigger", "upstream_veto",
+                 "no_multi_trk_veto", "good_trkpid", "pz_over_pt", "within_d0",
+                 "st_boundary", "has_st", "no_opa", "no_tsda", "good_trkqual",
+                 "has_hits", "within_t0err", "no_crv_veto"],
+        "trigger_paths": ["apr_TrkDe_80m70p", "cpr_TrkDe_80m70p"],
+        "time_window": [540.0, 1650.0]}
+    cs = fs_cuts.CUT_SETS["run1a_v01"]
+    assert (cs.tandip_window, cs.t0err_max_ns, cs.min_active_hits,
+            cs.d0_window_mm) == ((0.56, 0.8787), 0.81, 17, (-60.0, 94.0))
+    assert (fs_cuts.CRV_DT_NS, fs_cuts.UPSTREAM_VETO_DT_NS,
+            fs_cuts.MULTI_TRK_DT_NS) == ((0.0, 150.0), (40.0, 110.0), 150.0)
 
 
 def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():
@@ -2993,7 +3021,7 @@ def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():
         try:
             fs_cuts.active_cuts("", "", removed)
         except fs_cuts.CutError as exc:
-            assert "run1a_tsda" in str(exc), exc
+            assert "run1a_v01" in str(exc), exc
         else:
             raise AssertionError(f"cut set {removed} was accepted")
 
@@ -3311,11 +3339,11 @@ def test_fullsim_measures_the_efficiency_on_ce_mix(tmp_dir):
                           output_dir=tmp_dir, parameters=generated)
     assert result.status == "success", result.message
     md = result.metadata
-    # run1a_tsda with 540-1650 ns: its relative cut efficiencies match
+    # run1a_v01 with 540-1650 ns: its relative cut efficiencies match
     # pyfitter's au_run1a_tsda CeM_mix cut flow within this file's statistics
     # (good_trkpid 89.9 vs 89.7%, within_d0 92.9 vs 92.9%, no_tsda 99.6 vs
     # 99.3%, good_trkqual 97.7 vs 97.7%)
-    assert md["cut_set"] == "run1a_tsda" and md["time_window"] == [540.0, 1650.0]
+    assert md["cut_set"] == "run1a_v01" and md["time_window"] == [540.0, 1650.0]
     assert md["n_events_processed"] == 8212 and md["n_events_generated"] == 20000
     assert np.isclose(md["acceptance"], 8212 / 20000)
     assert (md["n_events_selected"], md["n_events_counted"]) == (4243, 3595)
@@ -3349,7 +3377,7 @@ def test_fullsim_measures_the_efficiency_on_ce_mix(tmp_dir):
     # the removed cut set is refused, by name
     old = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
                        output_dir=tmp_dir, parameters={**generated, "cut_set": "80_1d"})
-    assert old.status == "error" and "run1a_tsda" in old.message
+    assert old.status == "error" and "run1a_v01" in old.message
 
 
 # --- fullsim cosmics: the cosmic background measured on a cosmic sample ------
@@ -6700,7 +6728,7 @@ def test_fullsim_search_finds_the_obvious_cuts_and_reports_the_held_out_half():
 
 def test_fullsim_cut_vars_round_trip_and_an_unplaced_edge_cuts_nothing():
     seed = {**fs_tune.open_cuts(),
-            **fs_tune.seed_cuts("run1a_tsda", (540.0, 1650.0))}
+            **fs_tune.seed_cuts("run1a_v01", (540.0, 1650.0))}
     assert fs_tune.from_cut_vars(fs_tune.to_cut_vars(seed)) == seed
     vars_ = {c.name: c for c in fs_tune.to_cut_vars(seed)}
     # rmax is not in the cut set: no cut, so values outside its range pass
@@ -6786,11 +6814,11 @@ def test_fullsim_cosmic_rows_keep_cosmics_in_range_and_time_weighted_by_livetime
 
 
 def test_fullsim_seed_is_the_cut_set_without_the_target_cuts():
-    seed = fs_tune.seed_cuts("run1a_tsda", (540.0, 1650.0))
+    seed = fs_tune.seed_cuts("run1a_v01", (540.0, 1650.0))
     assert seed["d0"] == (-60.0, 94.0) and seed["trkqual"] == (0.145, np.inf)
     assert seed["nactive"] == (16.5, np.inf) and seed["rmax"] == (-np.inf, np.inf)
     assert "t0" not in seed            # the time window is applied, not tuned
-    pre = fs_tune.preselection("run1a_tsda")
+    pre = fs_tune.preselection("run1a_v01")
     assert "has_st" not in pre and "st_boundary" not in pre and "no_tsda" in pre
     assert not set(fs_tune.TUNED_CUTS) & set(pre)
 
@@ -6870,20 +6898,20 @@ def test_fullsim_optimize_mode_runs_and_fixed_mode_reports_minus_one(tmp_dir):
 
 
 def test_fullsim_optimize_preselection_follows_the_active_cuts():
-    active = fs_cuts.active_cuts("", "no_tsda", "run1a_tsda")
+    active = fs_cuts.active_cuts("", "no_tsda", "run1a_v01")
     pre = fs_tune.optimize_preselection(active)
     assert "no_tsda" not in pre and "no_opa" in pre and "has_st" not in pre
-    assert fs_tune.optimize_preselection(fs_cuts.default_cuts("run1a_tsda")) \
-        == fs_tune.preselection("run1a_tsda")
+    assert fs_tune.optimize_preselection(fs_cuts.default_cuts("run1a_v01")) \
+        == fs_tune.preselection("run1a_v01")
     # any vetoes may be kept or dropped: the cosmics pass the same ones
-    pre = fs_tune.optimize_preselection(fs_cuts.active_cuts("", "upstream_veto", "run1a_tsda"))
+    pre = fs_tune.optimize_preselection(fs_cuts.active_cuts("", "upstream_veto", "run1a_v01"))
     assert "upstream_veto" not in pre and "no_opa" in pre
 
 
 def test_fullsim_seed_has_run1a_d0_cut():
-    # the seed is run1a_tsda, signed-d0 window included
-    assert "within_d0" in fs_cuts.default_cuts("run1a_tsda")
-    assert fs_tune.seed_cuts("run1a_tsda", (540.0, 1650.0))["d0"] == (-60.0, 94.0)
+    # the seed is run1a_v01, signed-d0 window included
+    assert "within_d0" in fs_cuts.default_cuts("run1a_v01")
+    assert fs_tune.seed_cuts("run1a_v01", (540.0, 1650.0))["d0"] == (-60.0, 94.0)
 
 
 def test_fullsim_tuned_trkpid_stays_closed_against_cosmic_muons():
@@ -6911,7 +6939,7 @@ def test_fullsim_tuned_trkpid_stays_closed_against_cosmic_muons():
     rows = fs_tune.build_rows(ce, cosmic, signal_per_event=5.0 / n_ce,
                               dio_per_event=0.0, cosmic_per_mev_per_row=per_mev * 50,
                               dio_density=sens.load_dio_spectrum())
-    result = fs_tune.tune(rows, fs_tune.seed_cuts("run1a_tsda", (540.0, 1650.0)),
+    result = fs_tune.tune(rows, fs_tune.seed_cuts("run1a_v01", (540.0, 1650.0)),
                           n_random=1)
     lo = result.cuts["trkpid"][0]
     assert np.isfinite(lo) and lo > 0.3, result.cuts["trkpid"]

@@ -84,7 +84,7 @@ tools/
     edep_occupancy_combine.py  adds those histograms over pileup components
     fullsim/                   full-simulation analyses of EventNtuple
       eventntuple.py           reading EventNtuple/ntuple; MC origin of a track
-      cuts.py                  the CE-like track cuts (pyfitter cut set run1a_tsda)
+      cuts.py                  the CE-like track cuts (cut set run1a_v01)
       cosmics.py               the cosmic background: datasets, stored livetime, weights
       sensitivity.py           fullsim_sensitivity: S/sqrt(B) in the best window
   analysis_tools.py   the MCP tools: list_analyses, run_analysis
@@ -1190,15 +1190,15 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
 `/pnfs/mu2e/tape/phy-nts/nts/mu2e/CeMLeadingLogMix1BB/MDC2025au_best_v1_1-001/`.
 `fullsim/README.md` says how to run it.
 
-1. **Cuts**: pyfitter's `run1a_tsda` cut set (`cut_set`, the only one
-   supported), track by track, as its `Analyze.define_cuts` applies them
+1. **Cuts**: the cut set `run1a_v01` (`cut_set`; pyfitter's `run1a_tsda`,
+   the only version so far; versions are added, never edited), track by track, as its `Analyze.define_cuts` applies them
    and in its order (`fullsim/cuts.py`): the Run 1A track selection with the
    signed-d0 window and the TSDA veto (ConvAna set 79) and a 540-1650 ns
    time window (pyfitter's `within_t0_540`). On by default: every cut pyfitter switches on for the set
    except its fit ranges (`in_mom_range`, `within_t0`), which the momentum
    scan and `time_window` stand in for. Add or drop cuts by name with
    `enable_cuts` / `disable_cuts`, and move the `trkqual_min` / `trkpid_min`
-   thresholds (default: the set's, 0.145 and 0.574 for `run1a_tsda`). `or_trigger` passes an event that any of
+   thresholds (default: the set's, 0.145 and 0.574 for `run1a_v01`). `or_trigger` passes an event that any of
    `trigger_paths` accepted, by default the production tracker paths
    `apr_TrkDe_80m70p` or `cpr_TrkDe_80m70p`, as in pyfitter. With every cut
    on, the cut flow on a CE mix file matches pyfitter's cut for cut. The cut
@@ -1307,7 +1307,7 @@ response, and momentum vs time.
 
 On `nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root`
 (20000 generated, 8212 reaching the ntuple: acceptance 0.41; about 6 s),
-3595 CE pass the `run1a_tsda` cuts in 540-1650 ns: efficiency 0.18. For
+3595 CE pass the `run1a_v01` cuts in 540-1650 ns: efficiency 0.18. For
 1e18 POT (7.67e14 stopped mu-, 46.7 conversions at R_mue = 1e-13) the best
 window is [103.5, 104.7] MeV/c with S = 5.62, DIO 0.0011 and, with
 `cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. The MDC2025au cosmic
