@@ -60,6 +60,10 @@ python3 -m analysis_mcp_server --transport stdio [--work-area DIR | --musing 'Si
 
 ## Things that are easy to get wrong
 
+- **`list_analyses()` is short by default** (`SUMMARY_FIELDS` in
+  `tools/analysis_tools.py`); `analysis=<name>` or `detail=True` give the
+  full entries. The Mu2eBO workflow reads `input_kind`, `metrics` and
+  `takes_data_files` from the short form, so keep them there.
 - **Metric names are an API.** Downstream code relies on them, for example
   the Mu2eBO workflow uses `edep`'s `n_events_calo_edep_above_50mev`. Add
   new metrics rather than renaming or removing existing ones, and keep

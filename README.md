@@ -111,7 +111,7 @@ layer needs to know about the difference between them:
 
 | tool | what it does |
 |---|---|
-| `list_analyses()` | catalogue: description, `input_kind`, metric names + units, parameters and their defaults, what the input must contain |
+| `list_analyses(analysis=None, detail=False)` | catalogue. With no arguments, short: each analysis' description, `input_kind`, metric names, `takes_data_files` and parameter names. `analysis="<name>"` gives that one in full (parameter descriptions, defaults and ranges, units, input hint, fcl); `detail=True` gives every analysis in full (~120 kB, more than an agent's tool-result limit) |
 | `run_analysis(analysis, output_dir, data_file=None, data_files=None, dataset=None, max_files=None, reference_file=None, reference_files=None, reference_dataset=None, parameters=None, max_events=None, timeout_s=900)` | run one analysis, return its metrics |
 
 Both return the same `{status, files, message, metadata}` contract, so a
@@ -131,7 +131,8 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `trigger_efficiency` | signal digi art file(s) | fraction of events passing any of the given trigger paths, and per path |
 | `trigger_rate` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger rate in Hz averaged over the cycle (duty factor from `batch_mode`) and on spill, overall and per path |
 | `trigger_timing` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger processing time per event: mean, median, tail; per path and per module |
-| `trigger_efficiency_ntuple` | EventNtuple file(s) with `trig_<path>` branches | of events with a track passing a selection, the fraction any given path accepted, and per path |
+| `trigger_efficiency_ntuple` | EventNtuple file(s) with `trig_<path>` branches | of events with a track passing a selection (every event, for an empty one), the fraction any given path accepted, and per path |
+| `trigger_rate_ntuple` | pileup EventNtuple file(s) with `trig_<path>` branches, e.g. NoPrimaryMix1BB | trigger rate in Hz, as `trigger_rate`, from the recorded decisions: per entry (a path, or an OR of paths `a \| b`) and for any entry |
 | `trigger_efficiency_ntuple_binned` | EventNtuple file(s) with `trig_<path>` branches | the same, in bins of a track variable or expression (reco or true momentum at the tracker front, beam intensity, ...), with a figure, CSV table and ROOT histograms |
 | `selection_efficiency_ntuple` | EventNtuple file(s) | fraction of events with a track passing a selection, of all ntuple events or of those passing a `denominator` cut |
 | `momentum_resolution_ntuple` | simulated EventNtuple file(s) (MC truth) | momentum resolution and energy loss before the tracker for tracks passing a selection: plots, histograms, mean/rms/median/sigma68 |
@@ -646,6 +647,41 @@ stored in time order), and the event's true beam intensity `mc_npot`
 path, since `evtinfo.nprotons` is a different, unfilled leaf). A file without
 those branches is read without them, and naming an `mc_*` variable on it is
 an error saying the file has no MC truth.
+
+An **empty `selection`** selects every event, with or without a track, so a
+calo-only path is counted over all events too. (Before this, it selected
+every event *with a track*: on a pileup ntuple that was about 3% of the
+events.) For a rate on pileup, use `trigger_rate_ntuple`.
+
+## trigger_rate_ntuple
+
+`trigger_rate` without a job: a pileup EventNtuple (e.g.
+`nts.mu2e.NoPrimaryMix1BB.<version>.root`) holds every microbunch's
+`trig_<path>` decisions, so the accept fraction becomes a rate with the
+same online event rate (`batch_mode`, `duty_factor`, `microbunch_rate_hz`,
+the same metrics as `trigger_rate`). Each comma-separated entry of
+`trigger_paths` is one path or an OR of paths joined by `|`, reported on its
+own in `metadata.paths` (passes, fraction, `rate_hz`, `onspill_rate_hz`);
+the overall rate counts an event once if any entry fired:
+
+```python
+run_analysis(analysis="trigger_rate_ntuple",
+             dataset="nts.mu2e.NoPrimaryMix1BB.MDC2025be_best_v2_0.root",
+             max_files=100, output_dir=".../trigger_rate_ntuple",
+             parameters={"trigger_paths":
+                 "apr_TrkDe_80m70p | cpr_TrkDe_80m70p, "
+                 "apr_TrkDe_75m70p | cpr_TrkDe_75m70p, calo_NNCE"})
+```
+
+Only the `trig_` branches are read: 100 files (200k events) take about 30 s.
+On those, the example gives 143, 167 and 6 events: 136 ± 11, 159 ± 12 and
+5.7 ± 2.5 Hz in 1BB. Two things it cannot check:
+
+- **Prescales.** The decisions are those the ntuple's production made, with
+  its prescales. None are applied here, and `path:N` is refused.
+- **Every microbunch.** The fraction is over ntuple entries, so the ntuple
+  must hold every event (no upstream filter). The subrun `procEventCount`
+  counts only what the ntuple job saw, so it cannot reveal one.
 
 ## trigger_efficiency_ntuple_binned
 
@@ -1729,7 +1765,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-369 tests, none of which start a mu2e job. Only one reaches SAM:
+373 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

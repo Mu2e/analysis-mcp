@@ -357,12 +357,20 @@ def read_file(path: Path, paths: list[str]) -> tuple[dict, dict[str, np.ndarray]
 
 def efficiency_counts(variables: dict[str, np.ndarray], triggers: dict[str, np.ndarray],
                       n_events: int, selection: str) -> dict:
-    """Selected events, and how many of them each path (and any path) kept."""
+    """Selected events, and how many of them each path (and any path) kept.
+
+    An empty selection selects every event, including those with no track:
+    otherwise a calo-only path, or any path on a pileup sample where most
+    events have no track, is counted over a small subset of the events.
+    """
     passing = apply_selection(selection, {k: v for k, v in variables.items()
                                           if not k.startswith("_")},
                               variables["_event"].size)
-    selected = np.zeros(n_events, dtype=bool)
-    selected[variables["_event"][passing]] = True
+    if selection.strip():
+        selected = np.zeros(n_events, dtype=bool)
+        selected[variables["_event"][passing]] = True
+    else:
+        selected = np.ones(n_events, dtype=bool)
     any_path = np.zeros(n_events, dtype=bool)
     for decision in triggers.values():
         any_path |= decision
@@ -469,7 +477,8 @@ SPEC = AnalysisSpec(
                 "and fails any cut on it. The default is a converged "
                 "downstream e- fit with p > 80 MeV/c at the tracker front, "
                 ">= 15 active hits and chisq/ndof < 5. An empty string "
-                "selects every event."
+                "selects every event, with or without a track (for a rate "
+                "on pileup, use trigger_rate_ntuple)."
             ),
             default=DEFAULT_SELECTION, kind="text", allow_empty=True,
         ),
