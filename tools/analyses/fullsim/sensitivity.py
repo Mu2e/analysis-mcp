@@ -218,10 +218,18 @@ def parse_window(text: str, name: str = "time_window", unit: str = "ns") -> tupl
 
 def default_selection(cut_set: str = CUT_SET) -> dict:
     """The selection a cut-set version means: selection_settings with every
-    cut setting at its default. A number measured for a version (a cosmic
-    shape factor) holds for this selection only."""
+    cut setting at its default."""
     defaults = {param.name: param.default for param in SPEC.parameters}
     return selection_settings({**defaults, "cut_set": cut_set})
+
+
+def selection_differences(sel: dict) -> list[str]:
+    """The settings in which `sel` differs from its cut set's default
+    selection. The trigger paths are OR'ed, so their order does not count."""
+    default = default_selection(sel["cut_set"])
+    if sorted(sel["trigger_paths"]) == sorted(default["trigger_paths"]):
+        sel = {**sel, "trigger_paths": default["trigger_paths"]}
+    return [key for key in default if sel[key] != default[key]]
 
 
 def selection_settings(params: dict) -> dict:

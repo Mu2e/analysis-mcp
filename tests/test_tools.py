@@ -2974,15 +2974,6 @@ def test_fullsim_run1a_v01_is_the_default_with_its_thresholds_d0_and_tsda_veto()
     assert _failed_cuts({"tracks": [_track(segs=t0err)]}) == ["within_t0err"]  # 0.81
 
 
-def test_fullsim_old_cut_set_name_is_refused_naming_the_versions():
-    try:
-        fs_cuts.get_cut_set("run1a_tsda")
-    except fs_cuts.CutError as exc:
-        assert "run1a_tsda" in str(exc) and "run1a_v01" in str(exc), exc
-    else:
-        raise AssertionError("run1a_tsda was accepted")
-
-
 def test_fullsim_run1a_v01_default_selection_is_pinned():
     """A version never changes: an edit to any of this needs a new version."""
     assert fs_sens.default_selection("run1a_v01") == {
@@ -3000,6 +2991,12 @@ def test_fullsim_run1a_v01_default_selection_is_pinned():
             cs.d0_window_mm) == ((0.56, 0.8787), 0.81, 17, (-60.0, 94.0))
     assert (fs_cuts.CRV_DT_NS, fs_cuts.UPSTREAM_VETO_DT_NS,
             fs_cuts.MULTI_TRK_DT_NS) == ((0.0, 150.0), (40.0, 110.0), 150.0)
+    try:                                       # renamed, with no alias
+        fs_cuts.get_cut_set("run1a_tsda")
+    except fs_cuts.CutError as exc:
+        assert "run1a_v01" in str(exc), exc
+    else:
+        raise AssertionError("run1a_tsda was accepted")
 
 
 def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():
@@ -7133,13 +7130,13 @@ def test_cosmic_copies_of_one_event_count_once_in_the_error():
 COSMIC_SIMS = ((0, 38, 10.0),)
 
 
-def _cosmic_rate_run(tmp_dir, files, params):
-    """cosmic_rate.run over files {name: (subruns, livetime, events)} written
+def _cosmic_rate_run(tmp_dir, files, params, analysis="cosmic_rate"):
+    """`analysis`.run over files {name: (subruns, livetime, events)} written
     with _write_cosmic_ntuple: the EventNtuple reads are replaced by
     _eventntuple(events) (run 1, subrun 0, event i); the selection, the
     weights and the count are the real ones."""
-    from tools.analyses import cosmic_rate as cr
     from tools.spec import RunContext
+    spec = ANALYSES[analysis]
     d = Path(tmp_dir) / "cosmics"
     d.mkdir(exist_ok=True)
     paths = []
@@ -7149,9 +7146,18 @@ def _cosmic_rate_run(tmp_dir, files, params):
     events = {name: f[2] for name, f in files.items()}
     with _patched(fs_sens, read_eventntuple=lambda p, triggers=DEFAULT_TRIGGERS:
                   _eventntuple(events[Path(p).name])):
-        full = cr.SPEC.resolve_params(params)
-        return cr.run(RunContext(input_paths=paths, outdir=Path(tmp_dir) / "out",
+        full = spec.resolve_params(params)
+        return spec.run(RunContext(input_paths=paths, outdir=Path(tmp_dir) / "out",
                                  params=full, timeout_s=60))
+
+
+def _cosmic_at(p, **track):
+    """A cosmic event whose one track has momentum p MeV/c at the tracker
+    front (the default direction, scaled)."""
+    k = p / math.hypot(85.0, 60.0)
+    return {"tracks": [_track(segs=[_seg(0, p=(0.0, 85.0 * k, 60.0 * k)), _seg(1),
+                                    _seg(100), _seg(104)],
+                              sims=COSMIC_SIMS, **track)]}
 
 
 def _split_cosmic(weight, **other_weights):
@@ -7210,8 +7216,88 @@ def test_cosmic_rate_refuses_bad_parameters_and_no_track(tmp_dir):
     assert none.error and "unmeasured" in none.error, none.error
 
 
+def test_cosmic_shape_factor_counts_and_groups():
+    from tools.analyses.fullsim import cosmics
+    p = np.array([90.0, 104.0, 120.0, 129.9, 130.0, 89.9])
+    in_count = cosmics.in_window(p, (90.0, 130.0))
+    assert in_count.tolist() == [True, True, True, True, False, False]
+    in_p = in_count & cosmics.in_window(p, (100.0, 110.0))
+    sf = cosmics.shape_factor(np.ones(6), np.arange(6), in_count, in_p, 10.0)
+    assert np.isclose(sf["value"], 1 / 4 / 10.0) and np.isclose(sf["rel_err"], math.sqrt(0.75))
+    # copies of one input event, one in p_window and one only in the count
+    # window, share an error group: sqrt(2/9), not sqrt(6/9)
+    sf = cosmics.shape_factor(np.ones(3), np.array([0, 0, 1]), np.ones(3, bool),
+                              np.array([True, False, False]), 10.0)
+    assert np.isclose(sf["value"], 1 / 3 / 10.0) and np.isclose(sf["rel_err"], math.sqrt(2 / 9))
+    expect_cosmic_error(lambda: cosmics.shape_factor(
+        np.ones(3), np.arange(3), np.ones(3, bool), np.zeros(3, bool), 10.0),
+        "unmeasured", "of the 3")
+    cosmics.check_windows((100.0, 110.0), (100.0, 110.0))
+    for count in ((102.0, 130.0), (90.0, 105.0), (90.0, math.inf)):
+        expect_cosmic_error(lambda: cosmics.check_windows(count, (100.0, 110.0)),
+                            "count_window")
+
+
+def test_selection_differences_compare_the_selection_as_it_acts():
+    params = {p.name: p.default for p in fs_sens.SPEC.parameters}
+    for typed in ({"time_window": "540,1650", "trkqual_min": 0.145},
+                  {"trigger_paths": "cpr_TrkDe_80m70p, apr_TrkDe_80m70p"}):
+        assert fs_sens.selection_differences(fs_sens.selection_settings(params | typed)) == []
+    other = fs_sens.selection_settings(params | {"trigger_paths": "apr_TrkDe_80m70p",
+                                                 "time_window": "450,1695"})
+    assert fs_sens.selection_differences(other) == ["trigger_paths", "time_window"]
+
+
+def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
+    plain = _cosmic_rate_run(tmp_dir, files, {})
+    # without count_window, v01_05_00's computation to the last bit
+    assert plain.metrics["cosmic_rate_per_s_per_mev"] == 1.0 / 2.5 / 10.0
+    assert plain.metrics["shape_factor"] == -1.0
+    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
+                                              "shape_factor": 0.03})
+    assert given.metrics["n_tracks"] == 3 and given.extra["shape_factor_source"] == "given"
+    assert np.isclose(given.metrics["cosmic_rate_per_s_per_mev"], 3 / 2.5 * 0.03)
+    per = given.extra["datasets"]["nts.me.Cosmic.c.root"]
+    assert np.isclose(per["rate_per_s_per_mev"], 3 / 2.5 * 0.03)
+    # the shipped row, measured on the official sample
+    row = cosmics.find_shape_factor("run1a_v01", (90.0, 130.0), (100.0, 110.0))
+    assert row.sample.startswith("nts.mu2e.CosmicSignalOnSpill") and 0.02 < row.value < 0.045
+    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"})
+    assert np.isclose(table.metrics["cosmic_rate_per_s_per_mev"], 3 / 2.5 * row.value)
+    assert table.extra["shape_factor_source"].startswith("table: " + row.sample)
+    with _patched(cosmics, SHAPE_FACTORS=(row, replace(row, value=0.05))):
+        assert cosmics.find_shape_factor("run1a_v01", (90.0, 130.0),
+                                         (100.0, 110.0)).value == 0.05   # the last row
+    cases = (({"shape_factor": 0.03}, "count_window"),
+             ({"count_window": "102,130", "shape_factor": 0.03}, "count_window"),
+             ({"count_window": "90,130", "shape_factor": 0.0}, "shape factor"),
+             ({"count_window": "91,130"}, "cosmic_shape"),               # no row
+             ({"count_window": "90,130", "disable_cuts": "no_crv_veto"}, "differs in cuts"),
+             ({"count_window": "90,130", "trkpid_min": 0.5}, "trkpid_min"))
+    for params, needle in cases:
+        out = _cosmic_rate_run(tmp_dir, files, params)
+        assert out.error and needle in out.error, (params, out.error)
+
+
+def test_cosmic_shape_measures_the_share_per_mev(tmp_dir):
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 100.0, [_cosmic_at(p) for p in (92.0, 104.0, 106.0, 120.0, 135.0)])}
+    out = _cosmic_rate_run(tmp_dir, files, {}, "cosmic_shape")
+    m = out.metrics
+    assert np.isclose(m["shape_factor"], 2 / 4 / 10.0)
+    assert (m["n_tracks_count"], m["n_tracks_p"]) == (4, 2)
+    assert out.extra["default_selection"] is True
+    loose = _cosmic_rate_run(tmp_dir, files, {"disable_cuts": "no_crv_veto"}, "cosmic_shape")
+    assert loose.extra["default_selection"] is False
+    bad = _cosmic_rate_run(tmp_dir, files, {"count_window": "102,130"}, "cosmic_shape")
+    assert bad.error and "count_window" in bad.error, bad.error
+
+
 def test_cosmic_rate_is_listed():
-    assert "cosmic_rate" in list_analyses().metadata["analyses"]
+    assert {"cosmic_rate", "cosmic_shape"} <= set(list_analyses().metadata["analyses"])
 
 
 

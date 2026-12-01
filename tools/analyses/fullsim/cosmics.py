@@ -23,6 +23,8 @@ add. An event's weight is the FamilySplit weight where its file stores one
 """
 
 import glob
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +227,86 @@ def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> 
     return {"sum_w": sum_w, "rate_rel_err": float(np.sqrt(squares) / sum_w),
             "n_eff": sum_w ** 2 / squares, "n_tracks": int(w.size),
             "max_weight_share": float(w.max() / sum_w)}
+
+
+# --- the shape factor ---------------------------------------------------------
+
+# Where cosmic tracks are counted to measure the 100-110 MeV/c rate with more
+# statistics: counted cosmics lie in about 80-140 MeV/c, and 90-130 holds
+# about 3 times the tracks of 100-110.
+COUNT_WINDOW = (90.0, 130.0)
+
+
+def in_window(p, window: tuple) -> np.ndarray:
+    """Which momenta lie in window [low, high)."""
+    return (np.asarray(p) >= window[0]) & (np.asarray(p) < window[1])
+
+
+def check_windows(count_window: tuple, p_window: tuple) -> None:
+    """The count window must be finite and contain p_window."""
+    (lo, hi), (p_lo, p_hi) = count_window, p_window
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= p_lo < p_hi <= hi):
+        raise CosmicError(
+            f"count_window {lo:g},{hi:g} must be finite and contain p_window "
+            f"{p_lo:g},{p_hi:g}: the shape factor is the share of its tracks "
+            "that fall in p_window")
+
+
+def shape_factor(rate_w, group, in_count, in_p, p_width: float) -> dict:
+    """The shape factor S: the share of the count window's cosmic rate that
+    falls in p_window (a subset of it), per MeV/c of p_window, so the rate in
+    p_window is R(count window) x S. Rate weights make datasets combine as
+    rates; for one dataset the livetime cancels. The error groups copies of
+    one input event, as count_summary does: with r = A/B,
+    var(r) = sum over groups (a_g - r b_g)^2 / B^2."""
+    rate_w, group = np.asarray(rate_w, np.float64), np.asarray(group)
+    n_count, n_p = int(np.sum(in_count)), int(np.sum(in_p))
+    if n_p == 0:
+        raise CosmicError(
+            f"no track of the {n_count} in the count window is in p_window: "
+            "the shape factor is unmeasured, not zero. Read more files")
+    size = int(group.max()) + 1
+    a_g = np.bincount(group[in_p], weights=rate_w[in_p], minlength=size)
+    b_g = np.bincount(group[in_count], weights=rate_w[in_count], minlength=size)
+    ratio = a_g.sum() / b_g.sum()
+    return {"value": float(ratio / p_width),
+            "rel_err": float(np.sqrt(((a_g - ratio * b_g) ** 2).sum()) / a_g.sum()),
+            "n_tracks_count": n_count, "n_tracks_p": n_p}
+
+
+@dataclass(frozen=True)
+class ShapeFactor:
+    """A measured shape factor, for cut set `cut_set`'s default selection,
+    on the cosmic sample `sample`."""
+    cut_set: str
+    count_window: tuple
+    p_window: tuple
+    value: float           # per MeV/c of p_window
+    rel_err: float
+    sample: str
+    measured: str          # date and the analysis-mcp commit that ran it
+
+
+# Measured shape factors, oldest first. Add-only: a row holds for its cut
+# set's default selection and for samples like its own (the same field and
+# geometry away from the target); a better measurement is a new row, and the
+# last matching row wins.
+SHAPE_FACTORS: tuple = (
+    # cosmic_shape with its defaults: 279 of 888 counted tracks in 100-110
+    # (500 files); a Mu2eBO nominal point's own sample gives 0.0322 +- 0.0036.
+    ShapeFactor("run1a_v01", (90.0, 130.0), (100.0, 110.0), value=0.03142,
+                rel_err=0.0496,
+                sample="nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root",
+                measured="2026-12-01, PR #14 before its squash (f920cd3)"),
+)
+
+
+def find_shape_factor(cut_set: str, count_window: tuple,
+                      p_window: tuple) -> ShapeFactor | None:
+    """The last row of SHAPE_FACTORS for this cut set and windows, or None."""
+    key = (cut_set, tuple(count_window), tuple(p_window))
+    rows = [r for r in SHAPE_FACTORS if (r.cut_set, r.count_window, r.p_window) == key]
+    return rows[-1] if rows else None
 
 
 def is_path_source(source: str) -> bool:

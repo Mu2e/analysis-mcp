@@ -12,6 +12,9 @@ file stores one, else 1) over the livetime its dataset's ntuples store.
 Datasets (file names without their sequencer) are parts of the cosmic flux
 and their rates add: a split sample's main and decay streams go in
 together.
+
+With count_window, tracks are counted in that wider window and their rate
+is scaled to p_window by the shape factor (cosmic_shape).
 """
 
 import math
@@ -22,7 +25,7 @@ from .fullsim.cuts import CutError
 from .fullsim.eventntuple import TREE_PATH, EventNtupleError
 from .fullsim.sensitivity import SPEC as SCORE_SPEC
 from .fullsim.sensitivity import (FullsimError, parse_window, reduce_file,
-                                  selection_settings)
+                                  selection_differences, selection_settings)
 
 # The score's settings this analysis takes as they are.
 CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "enable_cuts",
@@ -31,7 +34,7 @@ CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "enable_cuts",
 METRICS = (
     "cosmic_rate_per_s_per_mev", "rate_rel_err", "n_tracks", "sum_w", "n_eff",
     "max_weight_share", "livetime_s", "n_subruns", "n_datasets", "n_files",
-    "n_events",
+    "n_events", "shape_factor", "shape_factor_rel_err",
 )
 
 
@@ -47,23 +50,36 @@ def run(context: RunContext) -> RunOutcome:
                 f"p_window {params['p_window']!r} must be finite: the rate is "
                 "per MeV/c of it")
         extra.update(sel, p_window=[p_lo, p_hi])
+        # tracks are counted in p_window, or in count_window and scaled by S
+        window, shape = (p_lo, p_hi), {"value": -1.0, "rel_err": -1.0, "source": "none"}
+        if params["count_window"].strip():
+            window = parse_window(params["count_window"], "count_window", "MeV/c")
+            cosmics.check_windows(window, (p_lo, p_hi))
+            shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"])
+        elif params["shape_factor"] >= 0:
+            raise cosmics.CosmicError("shape_factor scales a count in count_window: "
+                                      "set count_window too")
+        extra.update(count_window=list(window), shape_factor_source=shape["source"])
         groups = cosmics.dataset_groups(list(context.input_paths))
         sample = cosmics.load_sample(groups, lambda path: reduce_file(
             path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
             sel["trigger_paths"], sel["cut_set"]))
         ev = sample["ev"]
         inside = (cosmics.cosmic_counts(ev, time_window)
-                  & (ev["p"] >= p_lo) & (ev["p"] < p_hi))
+                  & cosmics.in_window(ev["p"], window))
         summary = cosmics.count_summary(sample["rate_w"], sample["group"], inside)
         if summary["n_tracks"] == 0:
             raise cosmics.CosmicError(
-                f"no track passed the cuts in {p_lo:g}-{p_hi:g} MeV/c and "
-                f"{time_window[0]:g}-{time_window[1]:g} ns: the rate is "
-                "unmeasured, not zero. Read more files, or widen p_window to "
-                "see whether any track is near.")
+                f"no track passed the cuts in {window[0]:g}-{window[1]:g} MeV/c "
+                f"and {time_window[0]:g}-{time_window[1]:g} ns: the rate is "
+                "unmeasured, not zero. Read more files, or count in a wider "
+                "count_window to see whether any track is near.")
     except (cosmics.CosmicError, EventNtupleError, FullsimError, CutError) as exc:
         return RunOutcome(error=str(exc), extra=extra)
-    width = p_hi - p_lo
+
+    def per_mev(rate: float) -> float:
+        """A counted rate per s as per s per MeV/c of p_window."""
+        return rate * shape["value"] if shape["value"] > 0 else rate / (p_hi - p_lo)
     datasets = sample["datasets"]
     extra["datasets"] = {}
     for index, (name, ds) in enumerate(datasets.items()):
@@ -72,9 +88,9 @@ def run(context: RunContext) -> RunOutcome:
             "livetime_s": ds["livetime_s"], "n_subruns": ds["n_subruns"],
             "n_files": ds["n_files"], "n_split_files": ds["n_split_files"],
             "n_tracks": int(mine.sum()),
-            "rate_per_s_per_mev": float(sample["rate_w"][mine].sum()) / width}
+            "rate_per_s_per_mev": per_mev(float(sample["rate_w"][mine].sum()))}
     metrics = {
-        "cosmic_rate_per_s_per_mev": summary["sum_w"] / width,
+        "cosmic_rate_per_s_per_mev": per_mev(summary["sum_w"]),
         "rate_rel_err": summary["rate_rel_err"],
         "n_tracks": float(summary["n_tracks"]),
         "sum_w": float(sample["w"][inside].sum()),
@@ -85,8 +101,37 @@ def run(context: RunContext) -> RunOutcome:
         "n_datasets": float(len(datasets)),
         "n_files": float(len(context.input_paths)),
         "n_events": float(ev["n_events"]),
+        "shape_factor": shape["value"],
+        "shape_factor_rel_err": shape["rel_err"],
     }
     return RunOutcome(metrics=metrics, extra=extra)
+
+
+def resolve_shape_factor(sel: dict, count_window: tuple, p_window: tuple,
+                         given: float) -> dict:
+    """The shape factor a count in count_window is scaled by: `given` when
+    positive, else the tabulated one (fullsim.cosmics.SHAPE_FACTORS), which
+    holds only for the cut set's default selection."""
+    if given == 0:
+        raise FullsimError("a shape factor of 0 scores no cosmics; pass the one "
+                           "cosmic_shape measures, or -1 for the table's")
+    if given > 0:
+        return {"value": float(given), "rel_err": -1.0, "source": "given"}
+    advice = ("measure it with cosmic_shape on the study's own nominal cosmic "
+              "sample, with this selection, and pass it as shape_factor")
+    differ = selection_differences(sel)
+    if differ:
+        raise FullsimError(
+            f"the tabulated shape factor holds only for cut set {sel['cut_set']}'s "
+            f"default selection, and this one differs in {', '.join(differ)}: {advice}")
+    row = cosmics.find_shape_factor(sel["cut_set"], count_window, p_window)
+    if row is None:
+        raise FullsimError(
+            f"no tabulated shape factor for cut set {sel['cut_set']}, count_window "
+            f"{count_window[0]:g},{count_window[1]:g} and p_window "
+            f"{p_window[0]:g},{p_window[1]:g}: {advice}")
+    return {"value": row.value, "rel_err": row.rel_err,
+            "source": f"table: {row.sample} ({row.measured})"}
 
 
 def summarize(metrics: dict[str, float]) -> str:
@@ -97,7 +142,9 @@ def summarize(metrics: dict[str, float]) -> str:
         f"{metrics['sum_w']:.4g}, effective {metrics['n_eff']:.1f}) in "
         f"{metrics['livetime_s']:.6g} s of cosmics over "
         f"{metrics['n_subruns']:.0f} subruns, {metrics['n_datasets']:.0f} "
-        f"dataset(s), {metrics['n_files']:.0f} files."
+        f"dataset(s), {metrics['n_files']:.0f} files"
+        + (f", scaled by the shape factor {metrics['shape_factor']:.4g} per MeV/c."
+           if metrics["shape_factor"] > 0 else ".")
     )
 
 
@@ -113,7 +160,9 @@ SPEC = AnalysisSpec(
         "event weight (the FamilySplit weight where its file stores one, "
         "else 1) over the livetime its dataset's ntuples "
         "store; datasets (e.g. a split sample's main and decay streams) add "
-        "their rates. Feeds fullsim_sensitivity's cosmic_rate_per_s_per_mev "
+        "their rates. With count_window, tracks are counted there and scaled "
+        "to p_window by the shape factor (see cosmic_shape). Feeds "
+        "fullsim_sensitivity's cosmic_rate_per_s_per_mev "
         "with cosmic_source 'rate'."
     ),
     input_kind="root_file",
@@ -123,7 +172,7 @@ SPEC = AnalysisSpec(
         "cosmic_rate_per_s_per_mev": "per second per MeV/c",
         "n_tracks": "tracks", "n_eff": "tracks", "livetime_s": "s",
         "n_subruns": "subruns", "n_datasets": "datasets", "n_files": "files",
-        "n_events": "events",
+        "n_events": "events", "shape_factor": "per MeV/c",
     },
     parameters=tuple(_SCORE_PARAMS[name] for name in CUT_PARAMS) + (
         ParamSpec(
@@ -133,6 +182,25 @@ SPEC = AnalysisSpec(
                         "per MeV/c of it. Default 100,110, the range "
                         "fullsim_sensitivity's flat cosmic rate is counted in.",
             default="{:g},{:g}".format(*cosmics.COSMIC_FLAT_RANGE), kind="text",
+        ),
+        ParamSpec(
+            name="count_window",
+            description="Count tracks in this wider window instead "
+                        "('p_low,p_high' MeV/c, containing p_window; 90,130 "
+                        "gives about 3 times the tracks) and scale their rate "
+                        "to p_window by the shape factor. rate_rel_err leaves "
+                        "out the shape factor's error. Empty (the default): "
+                        "count in p_window.",
+            default="", kind="text", allow_empty=True,
+        ),
+        ParamSpec(
+            name="shape_factor",
+            description="With count_window: the shape factor (per MeV/c), "
+                        "as cosmic_shape measures it. -1 (the default): the "
+                        "tabulated one, for the cut set's default selection "
+                        "on the official cosmic sample; a study that changes "
+                        "the field or the geometry measures its own.",
+            default=-1.0,
         ),
     ),
     input_hint=(

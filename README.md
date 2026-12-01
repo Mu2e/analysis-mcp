@@ -13,7 +13,8 @@ deposition and approximate step-count occupancy (`edep`), event counts
 (`count`), muon stopping rate (`muon_stop_rate`), approximate CE sensitivity
 (`approx_ce_sensitivity`) and its full-simulation counterpart
 (`fullsim_sensitivity`), the cosmic-ray background rate after its cuts
-(`cosmic_rate`), muon stops per material (`stop_materials`), the
+(`cosmic_rate`) and the shape factor that scales a wider count of it
+(`cosmic_shape`), muon stops per material (`stop_materials`), the
 online trigger's efficiency, rate and processing time (`trigger_efficiency`,
 `trigger_rate`, `trigger_timing`), the trigger efficiency read from
 EventNtuples, overall and as a function of a variable
@@ -128,6 +129,7 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `stop_materials` | `nts.*.root` file(s) from the stop-finding job (e.g. MuBeam) | muon stops per material, and per generated event for the `n_gen_events` you supply |
 | `fullsim_sensitivity` | reconstructed CE-mixed-with-pileup EventNtuple `nts.*.root` file(s), e.g. CeMLeadingLogMix1BB | `S/sqrt(B)` for the best momentum window, as `approx_ce_sensitivity`, with the signal efficiency and detector response measured after the CE-like cuts |
 | `cosmic_rate` | cosmic EventNtuple `nts.*.root` file(s), e.g. a design point's split main and decay streams | the cosmic-ray background rate per second per MeV/c after `fullsim_sensitivity`'s cuts, each event counting its weight over its dataset's stored livetime, datasets adding; feeds `fullsim_sensitivity` with `cosmic_source` `rate` |
+| `cosmic_shape` | cosmic EventNtuple `nts.*.root` file(s) | the share of the cosmic rate in 90-130 MeV/c that falls in 100-110, per MeV/c, after `fullsim_sensitivity`'s cuts; feeds `cosmic_rate`'s `shape_factor` |
 | `trigger_efficiency` | signal digi art file(s) | fraction of events passing any of the given trigger paths, and per path |
 | `trigger_rate` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger rate in Hz averaged over the cycle (duty factor from `batch_mode`) and on spill, overall and per path |
 | `trigger_timing` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger processing time per event: mean, median, tail; per path and per module |
@@ -1337,6 +1339,25 @@ weights), `n_eff`, `max_weight_share`, `livetime_s`, `n_subruns`,
 The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
 `cosmic_source` `rate`.
 
+With `count_window` (e.g. 90,130, about 3 times the tracks), tracks are
+counted there and the rate in `p_window` is their rate times the shape factor
+S (`cosmic_shape`): `shape_factor` when given, else the table's
+(`fullsim/cosmics.py` `SHAPE_FACTORS`, add-only), which holds only for the cut
+set's default selection; another selection is refused. `rate_rel_err` leaves
+out S's error, which is the same for every sample compared.
+
+## cosmic_shape
+
+S = (rate in `p_window`) / (rate in `count_window` x width of `p_window`),
+defaults 100,110 and 90,130 MeV/c, with `cosmic_rate`'s selection. A ratio
+within one sample, so a wrong stored livetime cancels; its error groups copies
+of one input event. Metrics: `shape_factor`, `shape_factor_rel_err`,
+`n_tracks_count`, `n_tracks_p`, `n_files`, `n_events`; `default_selection` in
+the extra says whether a table row may come from it. The table's `run1a_v01`
+row is 0.03142 per MeV/c (relative error 0.050, 279 of 888 tracks) from all
+500 files of `nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root` (on tape:
+prestage it). A study that changes the field or the geometry measures its own.
+
 ## The occupancy analyses
 
 How many hits, digis and clusters an event holds: `occupancy_digi` (dig files),
@@ -1729,7 +1750,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-369 tests, none of which start a mu2e job. Only one reaches SAM:
+374 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on
