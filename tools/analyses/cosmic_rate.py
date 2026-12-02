@@ -35,6 +35,7 @@ METRICS = (
     "cosmic_rate_per_s_per_mev", "rate_rel_err", "n_tracks", "sum_w", "n_eff",
     "max_weight_share", "livetime_s", "n_subruns", "n_datasets", "n_files",
     "n_events", "shape_factor", "shape_factor_rel_err", "rate_total_rel_err",
+    "shape_factor_sample", "shape_factor_sample_rel_err", "shape_closure_pull",
 )
 
 
@@ -86,6 +87,13 @@ def run(context: RunContext) -> RunOutcome:
     if shape["value"] > 0:
         total_rel_err = (math.hypot(total_rel_err, shape["rel_err"])
                          if shape["rel_err"] >= 0 else -1.0)
+    # the sample's own shape against S: the per-design closure check
+    closure = {"value": -1.0, "rel_err": -1.0, "pull": -1.0}
+    if shape["value"] > 0:
+        closure = cosmics.shape_closure(
+            sample["rate_w"], sample["group"], inside,
+            inside & cosmics.in_window(ev["p"], (p_lo, p_hi)), p_hi - p_lo,
+            shape["value"], shape["rel_err"])
     datasets = sample["datasets"]
     extra["datasets"] = {}
     for index, (name, ds) in enumerate(datasets.items()):
@@ -110,6 +118,9 @@ def run(context: RunContext) -> RunOutcome:
         "shape_factor": shape["value"],
         "shape_factor_rel_err": shape["rel_err"],
         "rate_total_rel_err": total_rel_err,
+        "shape_factor_sample": closure["value"],
+        "shape_factor_sample_rel_err": closure["rel_err"],
+        "shape_closure_pull": closure["pull"],
     }
     return RunOutcome(metrics=metrics, extra=extra)
 
@@ -180,6 +191,7 @@ SPEC = AnalysisSpec(
         "n_tracks": "tracks", "n_eff": "tracks", "livetime_s": "s",
         "n_subruns": "subruns", "n_datasets": "datasets", "n_files": "files",
         "n_events": "events", "shape_factor": "per MeV/c",
+        "shape_factor_sample": "per MeV/c",
     },
     parameters=tuple(_SCORE_PARAMS[name] for name in CUT_PARAMS) + (
         ParamSpec(

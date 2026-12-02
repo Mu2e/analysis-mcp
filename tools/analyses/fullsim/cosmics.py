@@ -259,19 +259,48 @@ def shape_factor(rate_w, group, in_count, in_p, p_width: float) -> dict:
     rates; for one dataset the livetime cancels. The error groups copies of
     one input event, as count_summary does: with r = A/B,
     var(r) = sum over groups (a_g - r b_g)^2 / B^2."""
-    rate_w, group = np.asarray(rate_w, np.float64), np.asarray(group)
     n_count, n_p = int(np.sum(in_count)), int(np.sum(in_p))
     if n_p == 0:
         raise CosmicError(
             f"no track of the {n_count} in the count window is in p_window: "
             "the shape factor is unmeasured, not zero. Read more files")
-    size = int(group.max()) + 1
-    a_g = np.bincount(group[in_p], weights=rate_w[in_p], minlength=size)
-    b_g = np.bincount(group[in_count], weights=rate_w[in_count], minlength=size)
+    a_g, b_g = _grouped_rates(rate_w, group, in_count, in_p)
     ratio = a_g.sum() / b_g.sum()
     return {"value": float(ratio / p_width),
             "rel_err": float(np.sqrt(((a_g - ratio * b_g) ** 2).sum()) / a_g.sum()),
             "n_tracks_count": n_count, "n_tracks_p": n_p}
+
+
+def _grouped_rates(rate_w, group, in_count, in_p) -> tuple[np.ndarray, np.ndarray]:
+    """The rate in p_window and in the count window per input event (group)."""
+    rate_w, group = np.asarray(rate_w, np.float64), np.asarray(group)
+    size = int(group.max()) + 1
+    return (np.bincount(group[in_p], weights=rate_w[in_p], minlength=size),
+            np.bincount(group[in_count], weights=rate_w[in_count], minlength=size))
+
+
+def shape_closure(rate_w, group, in_count, in_p, p_width: float,
+                  reference: float, reference_rel_err: float) -> dict:
+    """A sample's own shape factor against the one its count is scaled by.
+
+    value: the sample's S (0 when no track is in p_window), rel_err its
+    grouped error (-1 at 0). pull: (sample share - reference share) over the
+    spread the sample's share would have if the reference held (the grouped
+    formula at the reference share, so it is defined at 0 tracks), and the
+    reference's own error in quadrature (left out when it is unknown, -1).
+    The p_window tracks are a subset of the count window's, so this is the
+    conditional test; comparing the direct and the scaled rate as if they
+    were independent would overstate the spread.
+    """
+    a_g, b_g = _grouped_rates(rate_w, group, in_count, in_p)
+    a, b = a_g.sum(), b_g.sum()
+    share, ref = a / b, reference * p_width
+    var = ((a_g - ref * b_g) ** 2).sum() / b ** 2
+    if reference_rel_err >= 0:
+        var += (ref * reference_rel_err) ** 2
+    rel_err = float(np.sqrt(((a_g - share * b_g) ** 2).sum()) / a) if a > 0 else -1.0
+    return {"value": float(share / p_width), "rel_err": rel_err,
+            "pull": float((share - ref) / np.sqrt(var))}
 
 
 @dataclass(frozen=True)

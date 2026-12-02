@@ -7380,6 +7380,54 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
         assert out.error and needle in out.error, (params, out.error)
 
 
+def test_shape_closure_compares_the_sample_share_with_the_reference():
+    from tools.analyses.fullsim import cosmics
+    one_in_p = np.array([True, False, False, False])
+    out = cosmics.shape_closure(np.ones(4), np.arange(4), np.ones(4, bool), one_in_p,
+                                10.0, 0.03, 0.1)
+    assert np.isclose(out["value"], 1 / 4 / 10.0) and np.isclose(out["rel_err"], math.sqrt(0.75))
+    # the null spread is the grouped one at the reference share 0.3, plus the
+    # reference's own 10%
+    null = (0.7 ** 2 + 3 * 0.3 ** 2) / 16
+    assert np.isclose(out["pull"], (0.25 - 0.3) / math.sqrt(null + 0.03 ** 2))
+    # no track in p_window is a share of 0, not an error
+    none = cosmics.shape_closure(np.ones(4), np.arange(4), np.ones(4, bool),
+                                 np.zeros(4, bool), 10.0, 0.03, 0.1)
+    assert none["value"] == 0.0 and none["rel_err"] == -1.0
+    assert np.isclose(none["pull"], -0.3 / math.sqrt(4 * 0.3 ** 2 / 16 + 0.03 ** 2))
+    # a reference of unknown error (-1) adds nothing
+    unknown = cosmics.shape_closure(np.ones(4), np.arange(4), np.ones(4, bool), one_in_p,
+                                    10.0, 0.03, -1.0)
+    assert np.isclose(unknown["pull"], (0.25 - 0.3) / math.sqrt(null))
+    # copies of one input event share an error group, as in shape_factor
+    copies = cosmics.shape_closure(np.ones(3), np.array([0, 0, 1]), np.ones(3, bool),
+                                   np.array([True, False, False]), 10.0, 0.03, -1.0)
+    assert np.isclose(copies["rel_err"], math.sqrt(2 / 9))
+    assert np.isclose(copies["pull"],
+                      (1 / 3 - 0.3) / math.sqrt(((1 - 0.6) ** 2 + 0.3 ** 2) / 9))
+
+
+def test_cosmic_rate_reports_the_sample_shape_and_its_closure(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
+    plain = _cosmic_rate_run(tmp_dir, files, {})
+    for name in ("shape_factor_sample", "shape_factor_sample_rel_err", "shape_closure_pull"):
+        assert plain.metrics[name] == -1.0, name
+    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
+                                              "shape_factor": 0.03})
+    m = given.metrics
+    assert np.isclose(m["shape_factor_sample"], 1 / 3 / 10.0)
+    assert np.isclose(m["shape_closure_pull"],
+                      (1 / 3 - 0.3) / math.sqrt((0.7 ** 2 + 2 * 0.3 ** 2) / 9))
+    row = cosmics.find_shape_factor("run1a_v01", (90.0, 130.0), (100.0, 110.0))
+    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"}).metrics
+    r = row.value * 10.0
+    assert np.isclose(table["shape_closure_pull"],
+                      (1 / 3 - r) / math.sqrt(((1 - r) ** 2 + 2 * r ** 2) / 9
+                                              + (r * row.rel_err) ** 2))
+
+
 def test_cosmic_shape_measures_the_share_per_mev(tmp_dir):
     files = {"nts.me.Cosmic.c.001430_00000000.root":
              ([0], 100.0, [_cosmic_at(p) for p in (92.0, 104.0, 106.0, 120.0, 135.0)])}

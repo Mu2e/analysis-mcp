@@ -1382,6 +1382,15 @@ S (`cosmic_shape`): `shape_factor` when given, else the table's
 set's default selection; another selection is refused. `rate_rel_err` leaves
 out S's error, which is the same for every sample compared;
 `rate_total_rel_err` includes it, for an absolute rate (-1 for a given S).
+Each run also checks S on its own sample: `shape_factor_sample` is the
+sample's own S (its error `shape_factor_sample_rel_err`), and
+`shape_closure_pull` is (own share - S's share) over the spread the own
+share would have if S held, with S's error in quadrature. The `p_window`
+tracks are a subset of the counted ones, so this is the conditional test; a
+direct rate is the scaled one times `shape_factor_sample` / `shape_factor`.
+One sample sees only a large shift (about 25% at 2 sigma for 180 tracks):
+combine the pulls over many samples. All three are -1 without
+`count_window`.
 
 ## cosmic_shape
 
@@ -1793,7 +1802,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-378 tests, none of which start a mu2e job. Only one reaches SAM:
+380 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on
