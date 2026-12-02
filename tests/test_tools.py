@@ -2876,6 +2876,49 @@ def test_cosmic_rel_err_for_score():
         measured, {**flat, "upper_limit": True}) == -1.0
 
 
+def test_cosmic_rate_rel_err_is_refused_with_measured_cosmics():
+    base = {p.name: p.default for p in fs_sens.SPEC.parameters}
+    fs_sens.check_cosmic_source({**base, "cosmic_source": "rate",
+                                 "cosmic_rate_rel_err": 0.1})
+    for bad, needle in (({"cosmic_source": "SomeCosmics", "cosmic_rate_rel_err": 0.1},
+                         "only with cosmic_source 'rate'"),
+                        ({"cosmic_source": "rate", "cosmic_rate_rel_err": -0.5},
+                         "-1 (unknown) or >= 0")):
+        try:
+            fs_sens.check_cosmic_source({**base, **bad})
+        except Exception as exc:
+            assert needle in str(exc), exc
+        else:
+            raise AssertionError(f"{bad}: no error")
+
+
+def test_fullsim_reports_the_sensitivity_error_with_a_given_rate(tmp_dir):
+    if not CE_MIX_FILE.exists():
+        print("     (skipped: CE mix file not on disk)")
+        return
+    from tools.analyses.fullsim import normalization as norm
+    params = {"n_generated": 20000, "cosmic_source": "rate",
+              "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT}
+    plain = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
+                         output_dir=tmp_dir, parameters=params)
+    given = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
+                         output_dir=tmp_dir,
+                         parameters={**params, "cosmic_rate_rel_err": 0.1})
+    assert plain.status == "success" and given.status == "success", given.message
+    plain, given = plain.metadata, given.metadata
+    assert plain["sensitivity_rel_err"] == -1.0 and plain["cosmic_rate_rel_err"] == -1.0
+    assert given["cosmic_rate_rel_err"] == 0.1
+    assert math.isclose(given["sensitivity_rel_err"], fs_sens.window_rel_err(
+        given["n_signal_window"], given["n_events_generated"],
+        given["cosmic_background"], given["total_background"], 0.1))
+    # every other metric unchanged to the last bit
+    for name in fs_sens.SPEC.metrics:
+        if name in ("sensitivity_rel_err", "cosmic_rate_rel_err"):
+            continue
+        a, b = plain[name], given[name]
+        assert a == b or (a != a and b != b), name
+
+
 def _seg(sid, time=900.0, p=(0.0, 85.0, 60.0), t0err=0.5, maxr=500.0, d0=50.0,
          tandip=0.7, rad=230.0):
     """One track segment and its loop-helix parameters. The default momentum

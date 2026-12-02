@@ -397,7 +397,11 @@ def check_cosmic_source(params: dict) -> None:
     any file is read (the CE files and the stop chain take minutes, the
     cosmic sample most of an hour)."""
     source = params["cosmic_source"].strip()
+    rel_err = params["cosmic_rate_rel_err"]
     if source.lower() == cosmics.COSMIC_RATE:
+        if rel_err < 0 and rel_err != -1:
+            raise cosmics.CosmicError(
+                f"cosmic_rate_rel_err must be -1 (unknown) or >= 0, got {rel_err:g}")
         return
     if params["cosmic_rate_per_s_per_mev"] != COSMIC_RATE_PER_SECOND_PER_MEV:
         raise cosmics.CosmicError(
@@ -405,6 +409,11 @@ def check_cosmic_source(params: dict) -> None:
             f"'rate', but cosmic_source is {source!r}, whose measured rate "
             "would replace it; set cosmic_source to 'rate' to use the rate "
             "given, or leave the rate at its default")
+    if rel_err != -1:
+        raise cosmics.CosmicError(
+            f"cosmic_rate_rel_err is used only with cosmic_source 'rate', but "
+            f"cosmic_source is {source!r}: a measured sample's own error is "
+            "used; leave it at -1")
     shape = params["cosmic_shape"].strip().lower()
     if shape not in (cosmics.SHAPE_FLAT, cosmics.SHAPE_MEASURED):
         raise cosmics.CosmicError(
@@ -823,6 +832,13 @@ def run(context: RunContext) -> RunOutcome:
         **cosmic_metrics(cosmic),
     }
 
+    # the window's error from the signal count and the cosmic error; under
+    # 'rate' the given cosmic error is reported as the measured one would be
+    metrics["sensitivity_rel_err"] = window_rel_err(
+        metrics["n_signal_window"], n_generated, best["cosmic"],
+        best["background"], cosmic_rel_err_for_score(params, cosmic))
+    if cosmic is None:
+        metrics["cosmic_rate_rel_err"] = float(params["cosmic_rate_rel_err"])
     metrics.update({name: NOT_OPTIMIZED for name in OPT_METRICS})
     tuned = None
     if cut_mode == "optimize":
@@ -945,12 +961,15 @@ SPEC = AnalysisSpec(
         "the matching official cosmic mix or the cosmic ntuples named (same "
         "cuts, the livetime the ntuples store, optional event weights, "
         "datasets adding) unless cosmic_source is 'rate'; the best-window "
-        "scan is approx_ce_sensitivity's."
+        "scan is approx_ce_sensitivity's. sensitivity_rel_err is its "
+        "relative error from the window's signal count and the cosmic "
+        "rate's error (-1 when that is unknown); it leaves out the DIO and "
+        "stopped-muon errors and the best-window optimism."
     ),
     input_kind="root_file",
     combines_files=True,
     metrics=(
-        "sensitivity",
+        "sensitivity", "sensitivity_rel_err",
         "signal_mom_low_mevc", "signal_mom_high_mevc",
         "signal_time_low_ns", "signal_time_high_ns",
         "signal_rate", "dio_background", "cosmic_background", "total_background",
@@ -1096,6 +1115,16 @@ SPEC = AnalysisSpec(
                         "metric of the same name then reports the measured "
                         "rate.",
             default=COSMIC_RATE_PER_SECOND_PER_MEV, minimum=0.0,
+        ),
+        ParamSpec(
+            name="cosmic_rate_rel_err",
+            description="With cosmic_source 'rate': the given rate's relative "
+                        "error (cosmic_rate's rate_rel_err), which "
+                        "sensitivity_rel_err carries; the metric of the same "
+                        "name reports it. -1 (the default): unknown, and "
+                        "sensitivity_rel_err is -1. Refused with a measured "
+                        "cosmic sample, whose own error is used.",
+            default=-1.0, minimum=-1.0,
         ),
         ParamSpec(
             name="n_generated",
