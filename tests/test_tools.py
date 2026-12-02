@@ -3608,7 +3608,8 @@ COSMIC_ARGS = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
 def _cosmic_params(source, **over):
     return {"cosmic_source": str(source), "cosmic_shape": "flat",
             "cosmic_max_files": 0,
-            "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV, **over}
+            "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV,
+            "cosmic_rate_rel_err": -1.0, **over}
 
 
 def test_fullsim_measure_cosmics_uses_the_ce_cuts_window_and_stored_livetime(tmp_dir):
