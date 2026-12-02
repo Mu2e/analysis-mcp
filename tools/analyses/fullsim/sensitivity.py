@@ -506,6 +506,38 @@ COSMIC_METRICS = ("cosmic_livetime_s", "cosmic_n_eff", "cosmic_rate_rel_err",
                   "n_cosmic_counted", "n_cosmic_flat_range", "cosmic_upper_limit")
 
 
+def window_rel_err(n_window: float, n_generated: float, cosmic_background: float,
+                   total_background: float, cosmic_rel_err: float) -> float:
+    """The relative error of S/sqrt(B) in the best window, from the two
+    counts this analysis measures: the signal events in the window
+    (binomial, n_window of n_generated) and the cosmic background (its
+    rate's relative error, a cosmic_background / total_background share of
+    B, halved by the square root). Left out: the DIO error (theory folded
+    with the response measured on the same events, small next to cosmics),
+    the stopped-muons-per-POT error (it scales S and DIO alike) and the
+    optimism of choosing the best window. -1 when the cosmic error is
+    unknown (negative), or there is no signal or background to scale."""
+    if cosmic_rel_err < 0 or n_window <= 0 or total_background <= 0:
+        return -1.0
+    signal = (1.0 - n_window / n_generated) / n_window
+    background = 0.5 * cosmic_background / total_background * cosmic_rel_err
+    return float(np.sqrt(signal + background ** 2))
+
+
+def cosmic_rel_err_for_score(params: dict, cosmic: dict | None) -> float:
+    """The cosmic background's relative error in the scored window: the
+    given cosmic_rate_rel_err under 'rate'; the measured sample's
+    100-110 MeV/c rate error with the flat shape, which scales that rate
+    into the window. -1 (unknown) under the 'measured' shape, whose window
+    count is not the 100-110 count, and when the floor's upper limit was
+    scored."""
+    if params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE:
+        return float(params["cosmic_rate_rel_err"])
+    if cosmic["shape"] == cosmics.SHAPE_MEASURED or cosmic["upper_limit"]:
+        return -1.0
+    return float(cosmic["rate_rel_err"])
+
+
 def cosmic_metrics(cosmic: dict | None) -> dict[str, float]:
     if cosmic is None:
         return {name: -1.0 for name in COSMIC_METRICS}

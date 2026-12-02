@@ -2847,6 +2847,35 @@ def test_stop_materials_names_the_file_in_a_list_that_lacks_the_histogram(tmp_di
 
 # --- fullsim_sensitivity -----------------------------------------------------
 
+def test_window_rel_err():
+    # sqrt((1 - 3000/20000)/3000 + (0.5 * 0.9/1.0 * 0.10)**2)
+    assert math.isclose(fs_sens.window_rel_err(3000, 20000, 0.9, 1.0, 0.10),
+                        0.0480451, rel_tol=1e-5)
+    # no cosmics: the signal term alone
+    assert math.isclose(fs_sens.window_rel_err(3000, 20000, 0.0, 1.0, 0.10),
+                        math.sqrt(0.85 / 3000))
+    # unknown cosmic error, no signal, no background: -1
+    assert fs_sens.window_rel_err(3000, 20000, 0.9, 1.0, -1.0) == -1.0
+    assert fs_sens.window_rel_err(0, 20000, 0.9, 1.0, 0.10) == -1.0
+    assert fs_sens.window_rel_err(3000, 20000, 0.0, 0.0, 0.10) == -1.0
+
+
+def test_cosmic_rel_err_for_score():
+    rate = {"cosmic_source": "rate", "cosmic_rate_rel_err": 0.12}
+    assert fs_sens.cosmic_rel_err_for_score(rate, None) == 0.12
+    assert fs_sens.cosmic_rel_err_for_score(
+        {"cosmic_source": " Rate ", "cosmic_rate_rel_err": -1.0}, None) == -1.0
+    measured = {"cosmic_source": "SomeCosmics", "cosmic_rate_rel_err": -1.0}
+    flat = {"shape": "flat", "rate_rel_err": 0.08, "upper_limit": False}
+    assert fs_sens.cosmic_rel_err_for_score(measured, flat) == 0.08
+    # the 100-110 count's error is not the window's under 'measured'
+    assert fs_sens.cosmic_rel_err_for_score(
+        measured, {**flat, "shape": "measured"}) == -1.0
+    # a scored upper limit has no error to propagate
+    assert fs_sens.cosmic_rel_err_for_score(
+        measured, {**flat, "upper_limit": True}) == -1.0
+
+
 def _seg(sid, time=900.0, p=(0.0, 85.0, 60.0), t0err=0.5, maxr=500.0, d0=50.0,
          tandip=0.7, rad=230.0):
     """One track segment and its loop-helix parameters. The default momentum
