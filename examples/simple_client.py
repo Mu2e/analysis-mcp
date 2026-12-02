@@ -481,7 +481,7 @@ async def main() -> int:
 
         # 1. What can this server do?
         print("\n=== list_analyses ===")
-        catalogue = payload(await session.call_tool("list_analyses", {}))
+        catalogue = payload(await session.call_tool("list_analyses", {"detail": True}))
         print(catalogue["message"])
         print(f"Offline environment: {catalogue['metadata']['environment']}")
         analyses = catalogue["metadata"]["analyses"]

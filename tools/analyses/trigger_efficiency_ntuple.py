@@ -2,8 +2,9 @@
 
 The EventNtuple records each trigger path's decision per event as a boolean
 branch, `trig_<path>`. This analysis selects events with at least one track
-passing a cut expression (tools/selection.py syntax) and reports the fraction
-of them that any of the given paths accepted, and each path's own fraction.
+passing a cut expression (tools/selection.py syntax), or every event when the
+selection is empty, and reports the fraction of them that any of the given
+paths accepted, and each path's own fraction.
 Nothing is rerun: the decisions are the ones made when the ntuple's input was
 triggered.
 
@@ -328,13 +329,8 @@ def read_track_arrays(tree, path: Path) -> dict:
     return arrays
 
 
-def read_file(path: Path, paths: list[str]) -> tuple[dict, dict[str, np.ndarray], int]:
-    """(track variables, {path: per-event decision}, number of events).
-
-    With no `paths`, only the track variables are read (no trig_ branches
-    needed), as selection_efficiency_ntuple does.
-    """
-    tree = open_tree(path)
+def check_trigger_branches(tree, path: Path, paths: list[str]) -> None:
+    """Raise NtupleError naming the trig_ branches `tree` lacks, if any."""
     available = [k[len(TRIGGER_PREFIX):] for k in tree.keys(recursive=False)
                  if k.startswith(TRIGGER_PREFIX)]
     missing = [p for p in paths if p not in available]
@@ -343,26 +339,48 @@ def read_file(path: Path, paths: list[str]) -> tuple[dict, dict[str, np.ndarray]
             f"{path.name}: no trigger branch for {', '.join(missing)}. "
             f"It has: {', '.join(available) or '(none)'}"
         )
+
+
+def read_trigger_decisions(tree, paths: list[str]) -> dict[str, np.ndarray]:
+    """{path: per-event decision} from the trig_<path> branches."""
+    if not paths:
+        return {}
+    decisions = tree.arrays(filter_name=[TRIGGER_PREFIX + p for p in paths],
+                            library="np")
+    return {p: np.asarray(decisions[TRIGGER_PREFIX + p], dtype=bool)
+            for p in paths}
+
+
+def read_file(path: Path, paths: list[str]) -> tuple[dict, dict[str, np.ndarray], int]:
+    """(track variables, {path: per-event decision}, number of events).
+
+    With no `paths`, only the track variables are read (no trig_ branches
+    needed), as selection_efficiency_ntuple does.
+    """
+    tree = open_tree(path)
+    check_trigger_branches(tree, path, paths)
     arrays = read_track_arrays(tree, path)
-    triggers: dict[str, np.ndarray] = {}
-    if paths:
-        decisions = tree.arrays(filter_name=[TRIGGER_PREFIX + p for p in paths],
-                                library="np")
-        triggers = {p: np.asarray(decisions[TRIGGER_PREFIX + p], dtype=bool)
-                    for p in paths}
-    return track_variables(arrays), triggers, tree.num_entries
+    return track_variables(arrays), read_trigger_decisions(tree, paths), tree.num_entries
 
 
 # --- the analysis ------------------------------------------------------------------
 
 def efficiency_counts(variables: dict[str, np.ndarray], triggers: dict[str, np.ndarray],
                       n_events: int, selection: str) -> dict:
-    """Selected events, and how many of them each path (and any path) kept."""
+    """Selected events, and how many of them each path (and any path) kept.
+
+    An empty selection selects every event, including those with no track:
+    otherwise a calo-only path, or any path on a pileup sample where most
+    events have no track, is counted over a small subset of the events.
+    """
     passing = apply_selection(selection, {k: v for k, v in variables.items()
                                           if not k.startswith("_")},
                               variables["_event"].size)
-    selected = np.zeros(n_events, dtype=bool)
-    selected[variables["_event"][passing]] = True
+    if selection.strip():
+        selected = np.zeros(n_events, dtype=bool)
+        selected[variables["_event"][passing]] = True
+    else:
+        selected = np.ones(n_events, dtype=bool)
     any_path = np.zeros(n_events, dtype=bool)
     for decision in triggers.values():
         any_path |= decision
@@ -440,7 +458,8 @@ SPEC = AnalysisSpec(
     run=run,
     description=(
         "Trigger efficiency from EventNtuple file(s): of the events with a "
-        "track passing a configurable selection, the fraction any of the "
+        "track passing a configurable selection (every event if the "
+        "selection is empty), the fraction any of the "
         "given trigger paths accepted (trig_<path> branches), and each path's "
         "own efficiency (metadata.paths). No job is run."
     ),
@@ -469,7 +488,8 @@ SPEC = AnalysisSpec(
                 "and fails any cut on it. The default is a converged "
                 "downstream e- fit with p > 80 MeV/c at the tracker front, "
                 ">= 15 active hits and chisq/ndof < 5. An empty string "
-                "selects every event."
+                "selects every event, with or without a track (for a rate "
+                "on pileup, use trigger_rate_ntuple)."
             ),
             default=DEFAULT_SELECTION, kind="text", allow_empty=True,
         ),

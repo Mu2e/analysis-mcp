@@ -22,15 +22,47 @@ from .spec import ArtifactResult, RunContext
 AnalysisName = Literal[ANALYSIS_NAMES]  # type: ignore[valid-type]
 
 
+# The catalogue fields every caller needs to pick and call an analysis; the
+# rest (parameter descriptions above all) is most of the full reply's size,
+# which outgrew an agent's tool-result limit. The Mu2eBO workflow reads
+# input_kind, metrics, takes_data_files and parameters (as a dict: required,
+# kind, minimum, maximum), so they stay in the short form.
+SUMMARY_FIELDS = ("description", "input_kind", "metrics", "takes_data_files",
+                  "produced_by", "default_inputs", "takes_reference")
+
+
+def summary_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """One analysis' catalogue entry, short: each parameter's spec (required,
+    default, kind, range) without its description text."""
+    short = {k: entry[k] for k in SUMMARY_FIELDS if k in entry}
+    short["parameters"] = {
+        name: {k: v for k, v in spec.items() if k != "description"}
+        for name, spec in entry.get("parameters", {}).items()
+    }
+    return short
+
+
 @validate_call
-def list_analyses() -> ArtifactResult:
+def list_analyses(
+    analysis: AnalysisName | None = None,
+    detail: bool = False,
+) -> ArtifactResult:
     """List the analyses run_analysis can run, with their inputs and metrics.
 
     Use this tool first to discover valid `analysis` names, what each measures,
-    which metric names it reports (and their units), which parameters it takes,
-    and what its input file must be. It also names the Offline environment the
-    server runs mu2e jobs in — a muse work area, a Musing, or a code tarball —
-    which is fixed when the server starts. `input_kind` says what to feed it:
+    which metric names it reports, which parameters it takes, and what its
+    input must be. It also names the Offline environment the server runs mu2e
+    jobs in — a muse work area, a Musing, or a code tarball — which is fixed
+    when the server starts.
+
+    With no arguments the reply is short: each analysis' description,
+    input_kind, metrics, takes_data_files, and its parameters with whether
+    each is required, its kind, default and range (no description). Pass
+    `analysis="<name>"` for that one analysis in full (each parameter's
+    description, metric units, input_hint, fcl) before
+    calling it; `detail=True` gives every analysis in full (large).
+
+    `input_kind` says what to feed it:
 
       "art_files"  mu2e art file(s) — pass data_file, data_files or a
                    dataset, or none where `default_inputs` says what is used
@@ -50,13 +82,20 @@ def list_analyses() -> ArtifactResult:
     or reference_dataset.
     """
     env = current_env()
-    catalogue = {name: spec.describe() for name, spec in sorted(ANALYSES.items())}
-    missing = [
-        name for name, entry in catalogue.items()
-        if entry.get("fcl_exists") is False
-    ]
-    message = (f"{len(catalogue)} analyses available: {', '.join(catalogue)}. "
-               f"mu2e jobs run against {env.describe()}.")
+    names = [analysis] if analysis else sorted(ANALYSES)
+    full = {name: ANALYSES[name].describe() for name in names}
+    missing = [name for name, entry in full.items()
+               if entry.get("fcl_exists") is False]
+    if analysis or detail:
+        catalogue = full
+        message = (f"{len(catalogue)} analys{'is' if analysis else 'es'} in "
+                   f"full: {', '.join(catalogue)}. ")
+    else:
+        catalogue = {name: summary_entry(entry) for name, entry in full.items()}
+        message = (f"{len(catalogue)} analyses available: {', '.join(catalogue)}. "
+                   "Call list_analyses(analysis=<name>) for one's parameter "
+                   "descriptions and defaults. ")
+    message += f"mu2e jobs run against {env.describe()}."
     if missing:
         message += f" WARNING: fcl file missing for {', '.join(missing)}."
     return ArtifactResult(

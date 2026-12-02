@@ -41,6 +41,7 @@ from tools.analyses import trigger as trig
 from tools.analyses.trigger_efficiency import efficiency_metrics
 from tools.analyses import trigger_efficiency_ntuple as ntrig
 from tools.analyses import trigger_efficiency_ntuple_binned as bntrig
+from tools.analyses import trigger_rate_ntuple as rntrig
 from tools.analyses import selection_efficiency_ntuple as nsel
 from tools.analyses import momentum_resolution_ntuple as nres
 from tools.analyses import muon_stops as mstops
@@ -51,6 +52,7 @@ from tools.analyses import occupancy_digi as occ_digi
 from tools.analyses import occupancy_ntuple as occ_ntuple
 from tools.analyses import occupancy_reco as occ_reco
 from tools.analyses.trigger_rate import duty_factor, rate_metrics
+from tools.analyses import trigger_rate as trate_mod
 from tools.analyses.trigger_timing import timing_metrics
 from tools.analyses import total_edep_per_pot as dose
 from tools.analyses import edep_occupancy as eocc
@@ -1200,7 +1202,7 @@ def test_sensitivity_takes_exactly_one_of_sig_eff_and_stops_per_pot(tmp_dir):
                               parameters=params)
         assert result.status == "error", params
         assert "one of sig_eff or stops_per_pot" in result.message, result.message
-    declared = list_analyses().metadata["analyses"]["approx_ce_sensitivity"]["parameters"]
+    declared = list_analyses(detail=True).metadata["analyses"]["approx_ce_sensitivity"]["parameters"]
     assert not declared["sig_eff"]["required"]
     assert not declared["stops_per_pot"]["required"]
 
@@ -1530,7 +1532,7 @@ def test_stops_per_pot_says_when_it_cannot_confirm_a_full_run(tmp_dir):
 
 
 def test_stops_per_pot_is_at_most_one(tmp_dir):
-    declared = list_analyses().metadata["analyses"]["approx_ce_sensitivity"]["parameters"]
+    declared = list_analyses(detail=True).metadata["analyses"]["approx_ce_sensitivity"]["parameters"]
     assert declared["stops_per_pot"]["maximum"] == 1.0
     path = Path(tmp_dir) / "nts.owner.edep.test.root"
     _write_edep_tree(path, n=100, ngen_total=200)
@@ -1929,6 +1931,74 @@ def test_ntuple_efficiency_is_over_events_with_a_selected_track():
     assert everything["n_selected"] == 2 and everything["per_path"]["b"] == 1
     metrics = ntrig.efficiency_metrics(counts)
     assert metrics["efficiency"] == 1.0 and metrics["efficiency_err"] > 0.0
+
+
+def test_ntuple_empty_selection_counts_events_with_no_track():
+    # a third event with no track: an empty selection is every event, so a
+    # path that fired there (a calo-only one, say) is counted too
+    v = ntrig.track_variables(_ntuple_arrays())
+    triggers = {"calo": np.array([False, False, True])}
+    counts = ntrig.efficiency_counts(v, triggers, 3, "")
+    assert counts["n_selected"] == 3 and counts["n_triggered"] == 1
+    assert counts["per_path"] == {"calo": 1}
+    cut = ntrig.efficiency_counts(v, triggers, 3, "pdg == 11")
+    assert cut["n_selected"] == 1 and cut["n_triggered"] == 0
+
+
+def _write_trig_ntuple(path, decisions: dict[str, list[bool]]):
+    """An EventNtuple tree with only trig_<path> branches, as a pileup one."""
+    import uproot
+    branches = {f"trig_{name}": np.asarray(v, dtype=bool)
+                for name, v in decisions.items()}
+    with uproot.recreate(path) as f:
+        f.mktree(ntrig.TREE_PATH, {k: v.dtype for k, v in branches.items()}
+                 ).extend(branches)
+
+
+def test_rate_ntuple_parses_or_groups_and_refuses_prescales():
+    assert rntrig.parse_path_groups(
+        "apr_A | trig_cpr_A, apr_B,, calo_NNCE") == [
+        ("apr_A", "cpr_A"), ("apr_B",), ("calo_NNCE",)]
+    for bad in ("", " , ", "apr_A:10", "apr_A | apr_A", "apr_A, apr_A",
+                "apr_A | ", "bad-name"):
+        try:
+            rntrig.parse_path_groups(bad)
+        except ntrig.NtupleError as exc:
+            if ":" in bad:
+                assert "prescale" in str(exc)
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+
+
+def test_rate_ntuple_counts_each_or_group_and_any_group_over_every_event(tmp_dir):
+    one = Path(tmp_dir) / "nts.a.root"
+    two = Path(tmp_dir) / "nts.b.root"
+    _write_trig_ntuple(one, {"apr_A": [1, 1, 0, 0], "cpr_A": [0, 1, 1, 0],
+                             "calo_X": [0, 0, 0, 1]})
+    _write_trig_ntuple(two, {"apr_A": [0, 0, 0, 0], "cpr_A": [0, 0, 0, 0],
+                             "calo_X": [1, 0, 0, 0]})
+    result = run_analysis(analysis="trigger_rate_ntuple",
+                          data_files=[str(one), str(two)], output_dir=tmp_dir,
+                          parameters={"trigger_paths": "apr_A | cpr_A, cpr_A"})
+    assert result.status == "success", result.message
+    meta = result.metadata
+    assert meta["n_events"] == 8 and meta["n_triggered"] == 3
+    paths = meta["paths"]
+    assert paths["apr_A | cpr_A"]["passed"] == 3 and paths["cpr_A"]["passed"] == 2
+    rate = 3 / 8 * trate_mod.MICROBUNCH_RATE_HZ * trate_mod.DUTY_FACTORS["1BB"]
+    assert math.isclose(meta["rate_hz"], rate)
+    assert math.isclose(paths["apr_A | cpr_A"]["rate_hz"], rate)
+    assert meta["duty_factor"] == 0.322 and len(meta["per_file"]) == 2
+    two_bb = run_analysis(analysis="trigger_rate_ntuple", data_file=str(one),
+                          output_dir=tmp_dir,
+                          parameters={"trigger_paths": "calo_X",
+                                      "batch_mode": "2BB"})
+    assert two_bb.status == "success" and two_bb.metadata["duty_factor"] == 0.246
+    missing = run_analysis(analysis="trigger_rate_ntuple", data_file=str(one),
+                           output_dir=tmp_dir,
+                           parameters={"trigger_paths": "apr_A | apr_Nope"})
+    assert missing.status == "error" and "It has: " in missing.message
+    assert "apr_Nope" in missing.message
 
 
 def _ntuple_mc_arrays():
@@ -4097,7 +4167,7 @@ def test_a_parameters_analysis_needs_its_required_parameters(tmp_dir):
 
 
 def test_list_analyses_describes_the_parameters_kind():
-    entry = list_analyses().metadata["analyses"]["total_edep_per_pot"]
+    entry = list_analyses(detail=True).metadata["analyses"]["total_edep_per_pot"]
     assert entry["input_kind"] == "parameters"
     assert entry["takes_data_files"] is False
     assert entry["parameters"]["pot_per_ebeam_event"]["default"] == \
@@ -4592,12 +4662,12 @@ def test_combine_tolerates_rounded_geometry_and_reports_mismatched_binning(tmp_d
 
 
 def test_edep_occupancy_documents_the_dose_samples():
-    entry = list_analyses().metadata["analyses"]["edep_occupancy"]
+    entry = list_analyses(analysis="edep_occupancy").metadata["analyses"]["edep_occupancy"]
     text = entry["parameters"]["events_per_microbunch"]["description"]
     assert "Early" in text and "DetStepFilter" in text and "3746.4" in text
     assert entry["parameters"]["events_per_microbunch"]["default"] == 1.0
     assert "takes_data_files" in entry and entry["takes_data_files"] is True
-    comb = list_analyses().metadata["analyses"]["edep_occupancy_combine"]
+    comb = list_analyses(detail=True).metadata["analyses"]["edep_occupancy_combine"]
     assert comb["takes_data_files"] is True and comb["produced_by"] == ["edep_occupancy"]
 
 
@@ -4688,8 +4758,32 @@ def test_every_art_analysis_parser_matches_its_declared_metrics():
             raise AssertionError(f"{name}: add its parser to this test")
 
 
+def test_list_analyses_is_short_unless_asked_for_detail():
+    short = list_analyses()
+    full = list_analyses(detail=True)
+    assert set(short.metadata["analyses"]) == set(full.metadata["analyses"])
+    assert len(short.model_dump_json()) < len(full.model_dump_json()) / 2
+    entry = short.metadata["analyses"]["trigger_rate_ntuple"]
+    # what the Mu2eBO workflow reads stays in the short form
+    for key in ("description", "input_kind", "metrics", "takes_data_files"):
+        assert key in entry, key
+    # parameters stay a dict of specs (Mu2eBO's launch check reads required,
+    # kind, minimum, maximum); only the descriptions are dropped
+    params = entry["parameters"]
+    assert params["trigger_paths"]["required"] is True
+    assert params["batch_mode"]["required"] is False
+    for spec in params.values():
+        assert "description" not in spec
+        for key in ("required", "kind", "default", "minimum", "maximum"):
+            assert key in spec, key
+    one = list_analyses(analysis="trigger_rate_ntuple")
+    assert list(one.metadata["analyses"]) == ["trigger_rate_ntuple"]
+    assert "description" in one.metadata["analyses"]["trigger_rate_ntuple"][
+        "parameters"]["batch_mode"]
+
+
 def test_list_analyses_reports_every_registered_analysis():
-    result = list_analyses()
+    result = list_analyses(detail=True)
     assert result.status == "success"
     catalogue = result.metadata["analyses"]
     assert set(catalogue) == set(ANALYSES)
@@ -4965,7 +5059,7 @@ def test_configured_environment_is_what_analyses_see(tmp_dir):
     before = current()
     try:
         configure(Mu2eEnv.for_musing("SimJob MDC2025au"))
-        catalogue = list_analyses()
+        catalogue = list_analyses(detail=True)
         assert "musing SimJob MDC2025au" in catalogue.message
         assert catalogue.metadata["environment"] == "musing SimJob MDC2025au"
         edep = catalogue.metadata["analyses"]["edep"]
