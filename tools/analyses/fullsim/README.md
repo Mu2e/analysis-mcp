@@ -91,6 +91,7 @@ and is refused.
 | `cosmic_max_files` | 0 (all) | Read only the first this-many files by name of each cosmic dataset; the livetime counts only those. With `cut_mode` `optimize` the sample is read too, for the fixed-cut result. |
 | `cosmic_shape` | `flat` | `flat`: the weighted cosmic count in [100, 110) MeV/c spread evenly per MeV/c, never below 2.303 tracks of the weight one track carries (the 90% CL limit for none seen; the largest over datasets of mean event weight x on-spill time / livetime), so a track seen never lowers the rate; for one unweighted dataset, max(n, 2.303) x the weight. `measured`: binned as they are, weighted, with no floor; the scan then finds windows between single events, so read it as a check. |
 | `cosmic_rate_per_s_per_mev` | as `approx_ce_sensitivity` | The flat rate, with `cosmic_source` `rate` only; any other value is refused when the cosmics are measured. |
+| `cosmic_rate_rel_err` | -1 (unknown) | With `cosmic_source` `rate`: the given rate's relative error (`cosmic_rate`'s `rate_rel_err`), which `sensitivity_rel_err` carries. -1: unknown, and `sensitivity_rel_err` is -1. Below 0 other than -1, or any value other than -1 when the cosmics are measured, is refused. |
 | `stopped_muons_per_pot` | 0 (compute from SAM) | Stopped mu- per POT: MuBeamCat x MuminusStopsCat efficiency x 1000. Signal and DIO scale with NPOT times this. 0 computes it in SAM from the chain `stop_datasets` gives; a number (7.67e-4 for the MDC2025 chain) skips SAM. |
 | `stop_datasets` | `auto` | The stop chain. `auto` traces it from the inputs' SAM ancestry: the MuminusStopsCat dataset the CE were generated from, then the MuBeamCat dataset that came from (for the MDC2025au_best_v1_1 CE mix, `sim.mu2e.MuBeamCat.MDC2025ab.art, sim.mu2e.MuminusStopsCat.MDC2025ac.art`). Or name the datasets, one per stage, for inputs whose ancestry is not in SAM. Each stage's efficiency is events in the dataset over events generated (`event_count` / `dh.gencount`, summed over its files), as `mu2eGenFilterEff` computes it, so no conditions-database table is needed. |
 | `rmue` | 1e-13 | R_mue, relative to capture: the expected CE count is NPOT x `stopped_muons_per_pot` x 0.609 x `rmue`. |
@@ -143,6 +144,7 @@ In `output_dir`:
 | metric | meaning |
 |---|---|
 | `sensitivity` | S/sqrt(B) in the best window |
+| `sensitivity_rel_err` | its relative error from the window's CE count (binomial, `n_signal_window` of `n_events_generated`) and the cosmic rate's error times the cosmic share of B, halved by the square root; leaves out the DIO and stopped-muon errors and the best-window optimism. -1 when the cosmic error is unknown: `rate` without `cosmic_rate_rel_err`, the `measured` shape, or a scored upper limit |
 | `signal_mom_low_mevc`, `signal_mom_high_mevc` | the momentum window (bin centres, as `approx_ce_sensitivity`) |
 | `signal_time_low_ns`, `signal_time_high_ns` | the time window |
 | `signal_rate`, `dio_background`, `cosmic_background`, `total_background` | S and B in the window, for `npot` |
@@ -152,7 +154,7 @@ In `output_dir`:
 | `n_events_generated`, `acceptance` | events generated for the inputs, and the fraction of them that reached the ntuple |
 | `n_files`, `npot`, `upstream_eff`, `cosmic_rate_per_s_per_mev`, `stopped_muons_per_pot`, `rmue` | the inputs behind the numbers (`cosmic_rate_per_s_per_mev` is the measured one unless `cosmic_source` is `rate`) |
 | `cosmic_livetime_s`, `n_cosmic_datasets` | the cosmic sample's livetime (summed over its datasets) and its datasets (-1 with `rate`) |
-| `cosmic_n_eff`, `cosmic_rate_rel_err` | the effective number of cosmic tracks in 100-110 MeV/c and the rate's relative error, copies of one input event counted once (0 and -1 with no track; -1 with `rate`) |
+| `cosmic_n_eff`, `cosmic_rate_rel_err` | the effective number of cosmic tracks in 100-110 MeV/c and the rate's relative error, copies of one input event counted once (0 and -1 with no track; with `rate`, `cosmic_n_eff` is -1 and `cosmic_rate_rel_err` echoes the `cosmic_rate_rel_err` parameter) |
 | `n_cosmic_files`, `n_cosmic_events`, `n_cosmic_counted`, `n_cosmic_flat_range`, `cosmic_upper_limit` | cosmic files and events read, cosmic tracks passing in the time window, those in 100-110 MeV/c, and 1 if fewer than 2.303 were seen and the limit was scored (-1 with `rate`). The files read are in `cosmic_sample.files` |
 | `n_stopped_muons`, `n_conversions` | stopped mu- for `npot`, and the CE they give at `rmue` before any efficiency |
 | `opt_*` | `cut_mode="optimize"` only, -1 otherwise: see below |
