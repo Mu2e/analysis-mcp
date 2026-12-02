@@ -32,7 +32,8 @@ import numpy as np
 
 from ..spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
 from .trigger import TriggerError, TrigReport, binomial
-from .trigger_efficiency_ntuple import TRIGGER_PREFIX, NtupleError, open_tree
+from .trigger_efficiency_ntuple import (TRIGGER_PREFIX, NtupleError, check_trigger_branches,
+                                        open_tree, read_trigger_decisions)
 from .trigger_rate import (BATCH_MODE, DUTY_FACTORS, METRICS,
                            MICROBUNCH_RATE_HZ, duty_factor, rate_metrics)
 
@@ -82,17 +83,8 @@ def group_label(group: tuple[str, ...]) -> str:
 def read_decisions(path, names: list[str]) -> tuple[dict[str, np.ndarray], int]:
     """({path: per-event decision}, number of events) from one ntuple."""
     tree = open_tree(path)
-    available = [k[len(TRIGGER_PREFIX):] for k in tree.keys(recursive=False)
-                 if k.startswith(TRIGGER_PREFIX)]
-    missing = [n for n in names if n not in available]
-    if missing:
-        raise NtupleError(
-            f"{path.name}: no trigger branch for {', '.join(missing)}. "
-            f"It has: {', '.join(available) or '(none)'}")
-    arrays = tree.arrays(filter_name=[TRIGGER_PREFIX + n for n in names],
-                         library="np")
-    return ({n: np.asarray(arrays[TRIGGER_PREFIX + n], dtype=bool) for n in names},
-            tree.num_entries)
+    check_trigger_branches(tree, path, names)
+    return read_trigger_decisions(tree, names), tree.num_entries
 
 
 def group_counts(decisions: dict[str, np.ndarray], n_events: int,

@@ -111,7 +111,7 @@ layer needs to know about the difference between them:
 
 | tool | what it does |
 |---|---|
-| `list_analyses(analysis=None, detail=False)` | catalogue. With no arguments, short: each analysis' description, `input_kind`, metric names, `takes_data_files` and parameter names. `analysis="<name>"` gives that one in full (parameter descriptions, defaults and ranges, units, input hint, fcl); `detail=True` gives every analysis in full (~120 kB, more than an agent's tool-result limit) |
+| `list_analyses(analysis=None, detail=False)` | catalogue. With no arguments, short: each analysis' description, `input_kind`, metric names, `takes_data_files`, and its `parameters` (required, kind, default, range; no descriptions). `analysis="<name>"` gives that one in full (parameter descriptions, defaults and ranges, units, input hint, fcl); `detail=True` gives every analysis in full (~120 kB, more than an agent's tool-result limit) |
 | `run_analysis(analysis, output_dir, data_file=None, data_files=None, dataset=None, max_files=None, reference_file=None, reference_files=None, reference_dataset=None, parameters=None, max_events=None, timeout_s=900)` | run one analysis, return its metrics |
 
 Both return the same `{status, files, message, metadata}` contract, so a

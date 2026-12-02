@@ -25,17 +25,20 @@ AnalysisName = Literal[ANALYSIS_NAMES]  # type: ignore[valid-type]
 # The catalogue fields every caller needs to pick and call an analysis; the
 # rest (parameter descriptions above all) is most of the full reply's size,
 # which outgrew an agent's tool-result limit. The Mu2eBO workflow reads
-# input_kind, metrics and takes_data_files, so they stay in the short form.
+# input_kind, metrics, takes_data_files and parameters (as a dict: required,
+# kind, minimum, maximum), so they stay in the short form.
 SUMMARY_FIELDS = ("description", "input_kind", "metrics", "takes_data_files",
                   "produced_by", "default_inputs", "takes_reference")
 
 
 def summary_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    """One analysis' catalogue entry, short: parameter names, not their text."""
+    """One analysis' catalogue entry, short: each parameter's spec (required,
+    default, kind, range) without its description text."""
     short = {k: entry[k] for k in SUMMARY_FIELDS if k in entry}
-    params = entry.get("parameters", {})
-    short["parameters"] = list(params)
-    short["required_parameters"] = [n for n, p in params.items() if p["required"]]
+    short["parameters"] = {
+        name: {k: v for k, v in spec.items() if k != "description"}
+        for name, spec in entry.get("parameters", {}).items()
+    }
     return short
 
 
@@ -53,9 +56,10 @@ def list_analyses(
     when the server starts.
 
     With no arguments the reply is short: each analysis' description,
-    input_kind, metrics, takes_data_files and parameter names. Pass
+    input_kind, metrics, takes_data_files, and its parameters with whether
+    each is required, its kind, default and range (no description). Pass
     `analysis="<name>"` for that one analysis in full (each parameter's
-    description, default and range, metric units, input_hint, fcl) before
+    description, metric units, input_hint, fcl) before
     calling it; `detail=True` gives every analysis in full (large).
 
     `input_kind` says what to feed it:

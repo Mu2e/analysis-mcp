@@ -4737,13 +4737,20 @@ def test_list_analyses_is_short_unless_asked_for_detail():
     short = list_analyses()
     full = list_analyses(detail=True)
     assert set(short.metadata["analyses"]) == set(full.metadata["analyses"])
-    assert len(short.model_dump_json()) < len(full.model_dump_json()) / 3
+    assert len(short.model_dump_json()) < len(full.model_dump_json()) / 2
     entry = short.metadata["analyses"]["trigger_rate_ntuple"]
     # what the Mu2eBO workflow reads stays in the short form
     for key in ("description", "input_kind", "metrics", "takes_data_files"):
         assert key in entry, key
-    assert "trigger_paths" in entry["parameters"]
-    assert entry["required_parameters"] == ["trigger_paths"]
+    # parameters stay a dict of specs (Mu2eBO's launch check reads required,
+    # kind, minimum, maximum); only the descriptions are dropped
+    params = entry["parameters"]
+    assert params["trigger_paths"]["required"] is True
+    assert params["batch_mode"]["required"] is False
+    for spec in params.values():
+        assert "description" not in spec
+        for key in ("required", "kind", "default", "minimum", "maximum"):
+            assert key in spec, key
     one = list_analyses(analysis="trigger_rate_ntuple")
     assert list(one.metadata["analyses"]) == ["trigger_rate_ntuple"]
     assert "description" in one.metadata["analyses"]["trigger_rate_ntuple"][
