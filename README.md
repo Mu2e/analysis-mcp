@@ -1358,6 +1358,12 @@ row is 0.03142 per MeV/c (relative error 0.050, 279 of 888 tracks) from all
 500 files of `nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root` (on tape:
 prestage it). A study that changes the field or the geometry measures its own.
 
+![S on the official cosmic sample](docs/cosmic_shape.png)
+
+The spectrum peaks around 100-110 MeV/c, so the 100-110 average and a smooth
+fit read at the signal window give the same S (0.0314); the fit changes by
+under 1.6% for window centres 101-108.
+
 ## The occupancy analyses
 
 How many hits, digis and clusters an event holds: `occupancy_digi` (dig files),
