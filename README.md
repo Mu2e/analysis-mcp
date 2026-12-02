@@ -1402,7 +1402,10 @@ of one input event. Metrics: `shape_factor`, `shape_factor_rel_err`,
 the extra says whether a table row may come from it. The table's `run1a_v01`
 row is 0.03142 per MeV/c (relative error 0.050, 279 of 888 tracks) from all
 500 files of `nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root` (on tape:
-prestage it). A study that changes the field or the geometry measures its own.
+prestage it). A second row counts in 90-140 (no track is counted above 140):
+0.02974 per MeV/c (0.050, 279 of 938), 6% more tracks. Do not count below
+90: there, split per-design samples hold rare unsplit tracks of weight about
+1. A study that changes the field or the geometry measures its own.
 
 ![S on the official cosmic sample](docs/cosmic_shape.png)
 
@@ -1802,7 +1805,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-380 tests, none of which start a mu2e job. Only one reaches SAM:
+381 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

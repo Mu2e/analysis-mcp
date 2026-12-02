@@ -313,7 +313,7 @@ class ShapeFactor:
     value: float           # per MeV/c of p_window
     rel_err: float
     sample: str
-    measured: str          # date and the analysis-mcp commit that ran it
+    measured: str          # date and the cosmic_shape run that reproduces it
 
 
 # Measured shape factors, oldest first. Add-only: a row holds for its cut
@@ -321,12 +321,20 @@ class ShapeFactor:
 # geometry away from the target); a better measurement is a new row, and the
 # last matching row wins.
 SHAPE_FACTORS: tuple = (
-    # cosmic_shape with its defaults: 279 of 888 counted tracks in 100-110
-    # (500 files); a Mu2eBO nominal point's own sample gives 0.0322 +- 0.0036.
+    # 279 of 888 counted tracks in 100-110; a Mu2eBO nominal point's own
+    # sample gives 0.0322 +- 0.0036.
     ShapeFactor("run1a_v01", (90.0, 130.0), (100.0, 110.0), value=0.03142,
                 rel_err=0.0496,
                 sample="nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root",
-                measured="2026-12-01, PR #14 before its squash (f920cd3)"),
+                measured="2026-12-01, cosmic_shape with its defaults on all 500 files"),
+    # 279 of 938: 90-140 counts 6% more tracks than 90-130 (none are counted
+    # above 140 MeV/c). Not lower than 90: below it, split per-design samples
+    # hold rare unsplit tracks of weight about 1 that make their count noisy.
+    ShapeFactor("run1a_v01", (90.0, 140.0), (100.0, 110.0), value=0.02974,
+                rel_err=0.0502,
+                sample="nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root",
+                measured="2026-12-02, cosmic_shape with count_window 90,140 on all "
+                         "500 files"),
 )
 
 

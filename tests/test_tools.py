@@ -7407,6 +7407,18 @@ def test_shape_closure_compares_the_sample_share_with_the_reference():
                       (1 / 3 - 0.3) / math.sqrt(((1 - 0.6) ** 2 + 0.3 ** 2) / 9))
 
 
+def test_cosmic_rate_counts_in_90_140_with_its_own_row(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    row = cosmics.find_shape_factor("run1a_v01", (90.0, 140.0), (100.0, 110.0))
+    assert row is not None and row.sample.startswith("nts.mu2e.CosmicSignalOnSpill")
+    assert np.isclose(row.value, 279 / 938 / 10.0, rtol=1e-3)
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,140"})
+    assert out.metrics["n_tracks"] == 4
+    assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], 4 / 2.5 * row.value)
+
+
 def test_cosmic_rate_reports_the_sample_shape_and_its_closure(tmp_dir):
     from tools.analyses.fullsim import cosmics
     files = {"nts.me.Cosmic.c.001430_00000000.root":
