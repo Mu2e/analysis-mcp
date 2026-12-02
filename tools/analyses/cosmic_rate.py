@@ -34,7 +34,7 @@ CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "enable_cuts",
 METRICS = (
     "cosmic_rate_per_s_per_mev", "rate_rel_err", "n_tracks", "sum_w", "n_eff",
     "max_weight_share", "livetime_s", "n_subruns", "n_datasets", "n_files",
-    "n_events", "shape_factor", "shape_factor_rel_err",
+    "n_events", "shape_factor", "shape_factor_rel_err", "rate_total_rel_err",
 )
 
 
@@ -80,6 +80,12 @@ def run(context: RunContext) -> RunOutcome:
     def per_mev(rate: float) -> float:
         """A counted rate per s as per s per MeV/c of p_window."""
         return rate * shape["value"] if shape["value"] > 0 else rate / (p_hi - p_lo)
+    # the count's error and S's, for an absolute rate; -1 for a given S, whose
+    # error this analysis does not know
+    total_rel_err = summary["rate_rel_err"]
+    if shape["value"] > 0:
+        total_rel_err = (math.hypot(total_rel_err, shape["rel_err"])
+                         if shape["rel_err"] >= 0 else -1.0)
     datasets = sample["datasets"]
     extra["datasets"] = {}
     for index, (name, ds) in enumerate(datasets.items()):
@@ -103,6 +109,7 @@ def run(context: RunContext) -> RunOutcome:
         "n_events": float(ev["n_events"]),
         "shape_factor": shape["value"],
         "shape_factor_rel_err": shape["rel_err"],
+        "rate_total_rel_err": total_rel_err,
     }
     return RunOutcome(metrics=metrics, extra=extra)
 
@@ -189,8 +196,9 @@ SPEC = AnalysisSpec(
                         "('p_low,p_high' MeV/c, containing p_window; 90,130 "
                         "gives about 3 times the tracks) and scale their rate "
                         "to p_window by the shape factor. rate_rel_err leaves "
-                        "out the shape factor's error. Empty (the default): "
-                        "count in p_window.",
+                        "out the shape factor's error (the same for every "
+                        "sample compared); rate_total_rel_err includes it. "
+                        "Empty (the default): count in p_window.",
             default="", kind="text", allow_empty=True,
         ),
         ParamSpec(

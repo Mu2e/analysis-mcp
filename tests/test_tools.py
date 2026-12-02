@@ -7256,9 +7256,11 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
     # without count_window, v01_05_00's computation to the last bit
     assert plain.metrics["cosmic_rate_per_s_per_mev"] == 1.0 / 2.5 / 10.0
     assert plain.metrics["shape_factor"] == -1.0
+    assert plain.metrics["rate_total_rel_err"] == plain.metrics["rate_rel_err"]
     given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
                                               "shape_factor": 0.03})
     assert given.metrics["n_tracks"] == 3 and given.extra["shape_factor_source"] == "given"
+    assert given.metrics["rate_total_rel_err"] == -1.0       # a given S's error is unknown
     assert np.isclose(given.metrics["cosmic_rate_per_s_per_mev"], 3 / 2.5 * 0.03)
     per = given.extra["datasets"]["nts.me.Cosmic.c.root"]
     assert np.isclose(per["rate_per_s_per_mev"], 3 / 2.5 * 0.03)
@@ -7268,6 +7270,8 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
     table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"})
     assert np.isclose(table.metrics["cosmic_rate_per_s_per_mev"], 3 / 2.5 * row.value)
     assert table.extra["shape_factor_source"].startswith("table: " + row.sample)
+    assert np.isclose(table.metrics["rate_total_rel_err"],
+                      math.hypot(table.metrics["rate_rel_err"], row.rel_err))
     with _patched(cosmics, SHAPE_FACTORS=(row, replace(row, value=0.05))):
         assert cosmics.find_shape_factor("run1a_v01", (90.0, 130.0),
                                          (100.0, 110.0)).value == 0.05   # the last row

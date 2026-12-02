@@ -1344,7 +1344,8 @@ counted there and the rate in `p_window` is their rate times the shape factor
 S (`cosmic_shape`): `shape_factor` when given, else the table's
 (`fullsim/cosmics.py` `SHAPE_FACTORS`, add-only), which holds only for the cut
 set's default selection; another selection is refused. `rate_rel_err` leaves
-out S's error, which is the same for every sample compared.
+out S's error, which is the same for every sample compared;
+`rate_total_rel_err` includes it, for an absolute rate (-1 for a given S).
 
 ## cosmic_shape
 
