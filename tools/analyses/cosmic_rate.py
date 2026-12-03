@@ -17,7 +17,9 @@ With count_window, tracks are counted in that wider window and their rate
 is carried to p_window by the shape: by default each sample's own, a
 quadratic fitted to its tracks in count_window (fullsim.cosmics.shape_fit),
 or with shape_method factor the shape factor S of the table or of
-cosmic_shape, measured once on a larger sample.
+cosmic_shape, measured once on a larger sample. The window's top can be
+the sample's own ('90,95%': fullsim.cosmics.window_top), which ends it
+before the spectrum's thin tail at any DS field.
 """
 
 import math
@@ -68,9 +70,19 @@ def run(context: RunContext) -> RunOutcome:
                 f"shape) or {SHAPE_FACTOR!r} (a shape factor measured elsewhere)")
         given = params["shape_factor"] >= 0 or params["shape_factor_rel_err"] != -1
         window, shape = (p_lo, p_hi), {"value": -1.0, "rel_err": -1.0, "source": "none"}
-        if params["count_window"].strip():
-            window = parse_window(params["count_window"], "count_window", "MeV/c")
-            cosmics.check_windows(window, (p_lo, p_hi))
+        count_text = params["count_window"].strip()
+        own_top = None    # (low, share): the count window's top is the sample's own
+        if count_text:
+            if count_text.endswith("%"):
+                own_top = parse_share_window(count_text, p_lo)
+                if method != SHAPE_FIT:
+                    raise cosmics.CosmicError(
+                        f"count_window {count_text!r} takes its top from the sample's "
+                        "own tracks, which no shape factor was measured for: it "
+                        "needs shape_method fit")
+            else:
+                window = parse_window(count_text, "count_window", "MeV/c")
+                cosmics.check_windows(window, (p_lo, p_hi))
             if method == SHAPE_FACTOR:
                 shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"],
                                              params["shape_factor_rel_err"])
@@ -89,8 +101,20 @@ def run(context: RunContext) -> RunOutcome:
             path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
             sel["trigger_paths"], sel["cut_set"]))
         ev = sample["ev"]
-        inside = (cosmics.cosmic_counts(ev, time_window)
-                  & cosmics.in_window(ev["p"], window))
+        counts = cosmics.cosmic_counts(ev, time_window)
+        if own_top:
+            low, share = own_top
+            top = cosmics.window_top(sample["rate_w"], ev["p"], counts, low, share)
+            if top >= p_hi:
+                window = (low, top)
+            else:   # the tracks end inside p_window: nothing above it to fit
+                method = "none"
+                shape["source"] = (
+                    f"none: {share:.4g} of the rate above {low:g} MeV/c lies below "
+                    f"{top:.4g}, inside p_window {p_lo:g},{p_hi:g}; counted in p_window")
+            extra.update(count_window=list(window), shape_method=method,
+                         count_window_share=share)
+        inside = counts & cosmics.in_window(ev["p"], window)
         summary = cosmics.count_summary(sample["rate_w"], sample["group"], inside)
         if summary["n_tracks"] == 0:
             raise cosmics.CosmicError(
@@ -162,6 +186,25 @@ def run(context: RunContext) -> RunOutcome:
     return RunOutcome(metrics=metrics, extra=extra)
 
 
+def parse_share_window(text: str, p_low: float) -> tuple[float, float]:
+    """A count window 'p_low,share%': from p_low MeV/c up to the momentum
+    below which that share of the counted rate above p_low lies. Returns
+    (p_low, share as a fraction)."""
+    try:
+        low, percent = (float(v) for v in text[:-1].split(","))
+    except ValueError:
+        low = percent = math.nan
+    if not (math.isfinite(low) and 0 < percent <= 100):
+        raise cosmics.CosmicError(
+            f"count_window {text!r} must be 'p_low,p_high' (MeV/c) or "
+            "'p_low,share%', the share above 0 and at most 100")
+    if low > p_low:
+        raise cosmics.CosmicError(
+            f"count_window {text!r}: its low edge {low:g} must not be above "
+            f"p_window's {p_low:g} MeV/c, the window must contain p_window")
+    return low, percent / 100.0
+
+
 def resolve_shape_factor(sel: dict, count_window: tuple, p_window: tuple,
                          given: float, given_rel_err: float = -1.0) -> dict:
     """The shape factor a count in count_window is scaled by: `given` when
@@ -208,7 +251,7 @@ def summarize(metrics: dict[str, float]) -> str:
         + (f", carried to p_window by its fitted shape ({metrics['shape_factor']:.4g} "
            f"per MeV/c, chi2 {metrics['shape_fit_chi2']:.3g} for "
            f"{metrics['shape_fit_ndf']:.0f}, cubic pull {metrics['shape_fit_cubic_pull']:.2g})."
-           if metrics["shape_fit_ndf"] > 0 else
+           if metrics["shape_fit_ndf"] >= 0 else
            f", scaled by the shape factor {metrics['shape_factor']:.4g} per MeV/c."
            if metrics["shape_factor"] > 0 else ".")
     )
@@ -256,8 +299,16 @@ SPEC = AnalysisSpec(
             description="Count tracks in this wider window instead "
                         "('p_low,p_high' MeV/c, containing p_window; 90,130 "
                         "gives about 3 times the tracks) and carry their rate "
-                        "to p_window as shape_method says. Empty (the "
-                        "default): count in p_window.",
+                        "to p_window as shape_method says. 'p_low,share%' "
+                        "takes the top from the sample: '90,95%' counts from "
+                        "90 MeV/c up to the momentum below which 95% of the "
+                        "rate above 90 lies, which ends the window before "
+                        "the spectrum's thin tail (90-130 at the nominal "
+                        "field) and follows the tail when the DS field "
+                        "moves it; when the tracks end inside p_window it "
+                        "counts in p_window (shape_method 'none' in the "
+                        "result). The window used is count_window in the "
+                        "result. Empty (the default): count in p_window.",
             default="", kind="text", allow_empty=True,
         ),
         ParamSpec(

@@ -1379,6 +1379,24 @@ The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
 With `count_window` (e.g. 90,130, about 3 times the tracks), tracks are
 counted there and their rate is carried to `p_window` as `shape_method` says.
 
+`count_window` can take its top from the sample: `90,95%` counts from
+90 MeV/c up to the momentum below which 95% of the rate above 90 lies
+(`fullsim/cosmics.py` `window_top`). Counted cosmics end in a thin tail,
+the top 5% (130-140 MeV/c at the nominal field), that a quadratic does not
+follow, and the tail moves with the DS field. With `90,95%` the window is
+90-130 at the nominal field (its top is 128-131 on the official sample, on
+two Mu2eBO nominal samples and on five target designs) and follows the tail
+elsewhere, so one setting serves target and field studies. When the tracks
+end inside `p_window` there is nothing above it to fit, and the run counts
+in `p_window` (`shape_method` `none`, the reason in `shape_factor_source`).
+The window used is `count_window` in the result. Checked on the official
+sample's tracks shifted to a DS field scaled by 0.75-1.10 (a model: each
+momentum times the scale, not a simulation): in 1000 samples of 180 tracks
+per field value every fit gave a rate and the reported error matched the
+spread; the run counts in `p_window` in 3% of samples at 0.85 and 97% at
+0.80. A fixed 90-130 holds the tail at a lower field (chi2 10-16 for 5 at
+0.93-0.97): use it at the nominal field only.
+
 `shape_method` `fit` (the default) uses the sample's own shape: a quadratic
 in momentum fitted to its tracks in `count_window`, averaged over
 `p_window` (`fullsim/cosmics.py` `shape_fit`). The fit is the Legendre
@@ -1390,11 +1408,15 @@ count's. `shape_factor` is the fitted S, and `rate_rel_err` and
 `rate_total_rel_err` are both the fitted rate's error, since S is the
 sample's own. Three checks, for a shape a quadratic does not follow:
 `shape_fit_chi2` for `shape_fit_ndf` degrees of freedom (bins of 5 MeV/c,
-Pearson with the sample's effective weight; -1 where the quadratic expects
-nothing in a bin), `shape_fit_cubic_pull` (the cubic's share minus the
+Pearson with the sample's effective weight; a bin the quadratic is negative
+over joins its neighbour, and chi2 is -1 with 0 degrees of freedom when
+that would leave no bin free), `shape_fit_cubic_pull` (the cubic's share minus the
 quadratic's, over its error) and `shape_closure_pull` (the direct share of
 `p_window` minus the fit's, over its error, as one ratio so their
-correlation is in it). It needs tracks from at least 3 input events. On
+correlation is in it). For a sample the quadratic describes,
+`shape_fit_chi2` comes out about 1.2-1.6 per degree of freedom on the
+cosmic spectrum, not 1: the fit is a projection, a chi2 minimum only for a
+flat spectrum. It needs tracks from at least 3 input events. On
 toys drawn from the official sample's tracks, at 180 tracks in 90-130 the
 fit's error on the 100-110 rate is 8.3%, a direct 100-110 count's 13.0%,
 and a fixed S's 7.1% plus S's own 5%. A fixed S is wrong where a design
@@ -1831,7 +1853,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-385 tests, none of which start a mu2e job. Only one reaches SAM:
+388 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

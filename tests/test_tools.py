@@ -7642,6 +7642,100 @@ def test_fullsim_several_cosmic_dataset_names_are_several_datasets(tmp_dir):
         assert fs_sens.cosmic_groups(_cosmic_params(", ".join(files))) == files
 
 
+def test_cosmic_window_top_is_the_share_of_the_rate_above_its_low_edge():
+    from tools.analyses.fullsim import cosmics
+    p = np.array([85.0, 91.0, 95.0, 99.0, 104.0, 108.0, 112.0, 118.0, 126.0, 137.0])
+    ones, all_counted = np.ones(10), np.ones(10, bool)
+    # 9 tracks above 90: 80% of them is 7.2, reached at the 8th, 126 MeV/c;
+    # the window [90, 126) then holds the 7 below it
+    assert cosmics.window_top(ones, p, all_counted, 90.0, 0.8) == 126.0
+    assert cosmics.window_top(ones, p, all_counted, 90.0, 1.0) == 137.0
+    # by rate, not by track: a heavy track at 118 reaches 80% there
+    heavy = np.where(p == 118.0, 5.0, 1.0)
+    assert cosmics.window_top(heavy, p, all_counted, 90.0, 0.8) == 118.0
+    # only counted tracks: without the one at 137, 80% of 8 is reached at 118
+    assert cosmics.window_top(ones, p, p < 130.0, 90.0, 0.8) == 118.0
+    try:
+        cosmics.window_top(ones, p, all_counted, 140.0, 0.8)
+        raise AssertionError("no track above the low edge must be refused")
+    except cosmics.CosmicError as exc:
+        assert "140" in str(exc)
+
+
+def test_cosmic_shape_fit_merges_a_bin_the_quadratic_is_negative_over():
+    from tools.analyses.fullsim import cosmics
+    cw, pw = (90.0, 130.0), (100.0, 110.0)
+
+    def fit(p, window=cw):
+        return cosmics.shape_fit(np.ones(p.size), np.arange(p.size), p,
+                                 np.ones(p.size, bool), window, pw)
+
+    def expected(p, lo, hi):
+        return cosmics.shape_kernel(cw, (lo, hi))(p).sum()
+    # no track above 118: the quadratic is negative over the top bin, 125-130.
+    # That bin joins its neighbour, so chi2 is Pearson's over 7 bins, 4 free
+    p = np.linspace(91.0, 118.0, 30)
+    assert expected(p, 125.0, 130.0) < 0 < expected(p, 120.0, 130.0)
+    edges = [90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 120.0, 130.0]
+    expect = np.array([expected(p, a, b) for a, b in zip(edges[:-1], edges[1:])])
+    seen = np.histogram(p, edges)[0]
+    f = fit(p)
+    assert f["ndf"] == 4 and np.isclose(f["chi2"], ((seen - expect) ** 2 / expect).sum())
+    # the rate is the weighted count, whatever the bins
+    assert np.isclose(f["rate"], cosmics.shape_kernel(cw, pw)(p).sum() / 10.0)
+    # tracks only in 91-104: bins join until every expected rate is positive,
+    # and chi2 says the quadratic does not describe them
+    f = fit(np.linspace(91.0, 104.0, 40))
+    assert f["ndf"] == 2 and f["chi2"] > 10
+    # a 20 MeV/c window has 4 bins: joining two would leave nothing free, so
+    # there is no test (chi2 -1, ndf 0)
+    f = fit(np.linspace(91.0, 101.0, 20), (90.0, 110.0))
+    assert f["chi2"] == -1.0 and f["ndf"] == 0 and f["rate"] > 0
+
+
+def test_cosmic_rate_takes_the_count_windows_top_from_the_sample(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    name = "nts.me.Cosmic.c.001430_00000000.root"
+    moms = (92.0, 97.0, 103.0, 106.0, 112.0, 118.0, 124.0, 128.0, 135.0)
+    files = {name: ([0], 2.5, [_cosmic_at(q) for q in moms])}
+    # 80% of the 9 tracks above 90 is reached at the 8th, 128 MeV/c: the 7
+    # below it are fitted in [90, 128)
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,80%"})
+    assert out.error is None, out.error
+    fit = cosmics.shape_fit(np.full(7, 1 / 2.5), np.arange(7), np.array(moms[:7]),
+                            np.ones(7, bool), (90.0, 128.0), (100.0, 110.0))
+    assert np.allclose(out.extra["count_window"], [90.0, 128.0])   # the ntuple's own momentum
+    assert out.extra["count_window_share"] == 0.8
+    assert out.extra["shape_method"] == "fit"
+    assert out.metrics["n_tracks"] == 7
+    assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], fit["rate"])
+    assert np.isclose(out.metrics["rate_rel_err"], fit["rate_rel_err"])
+    # the tracks end inside p_window (80% of 8 is reached at 109, below 110):
+    # nothing above it to fit, so p_window is counted directly, and said so
+    low = {name: ([0], 2.5, [_cosmic_at(q) for q in
+                             (92.0, 97.0, 101.0, 103.0, 106.0, 108.0, 109.0, 111.0)])}
+    out = _cosmic_rate_run(tmp_dir, low, {"count_window": "90,80%"})
+    assert out.error is None, out.error
+    assert out.extra["count_window"] == [100.0, 110.0]
+    assert out.extra["shape_method"] == "none"
+    source = out.extra["shape_factor_source"]
+    assert source.startswith("none") and "109" in source and "p_window" in source, source
+    assert out.metrics["n_tracks"] == 5
+    assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], 5 / 2.5 / 10.0)
+    assert np.isclose(out.metrics["rate_rel_err"], 1 / math.sqrt(5))
+    assert out.metrics["shape_factor"] == -1.0 and out.metrics["shape_fit_ndf"] == -1.0
+    cases = (({"count_window": "105,80%"}, "low edge"),
+             ({"count_window": "90,0%"}, "share"),
+             ({"count_window": "90,120%"}, "share"),
+             ({"count_window": "90,x%"}, "share"),
+             ({"count_window": "90,80%", "shape_method": "factor"}, "shape_method fit"),
+             ({"count_window": "90,80%", "shape_factor": 0.03}, "shape_method factor"),
+             ({"count_window": "136,80%", "p_window": "137,139"}, "136"))
+    for params, needle in cases:
+        bad = _cosmic_rate_run(tmp_dir, files, params)
+        assert bad.error and needle in bad.error, (params, bad.error)
+
+
 def main() -> int:
     import tempfile
     import traceback

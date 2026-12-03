@@ -252,6 +252,25 @@ def check_windows(count_window: tuple, p_window: tuple) -> None:
             "that fall in p_window")
 
 
+def window_top(rate_w, p, counts, low: float, share: float) -> float:
+    """A count window's top taken from the sample: the momentum below which
+    `share` of the counted rate at or above `low` lies (the first counted
+    momentum at which the rate summed up from `low` reaches that share).
+    Counted cosmics end in a thin tail, the top 5% above 90 MeV/c (130-140 at
+    the nominal field), that a quadratic does not follow and that moves with
+    the DS field; a share of 0.95 ends the window before it wherever it is."""
+    rate_w, p = np.asarray(rate_w, np.float64), np.asarray(p, np.float64)
+    above = np.asarray(counts, bool) & (p >= low)
+    if not above.any():
+        raise CosmicError(
+            f"no track passed the cuts at or above {low:g} MeV/c, count_window's "
+            "low edge: its top is a share of those tracks. Read more files")
+    order = np.argsort(p[above])
+    momenta, summed = p[above][order], np.cumsum(rate_w[above][order])
+    index = np.searchsorted(summed, share * summed[-1])
+    return float(momenta[min(index, momenta.size - 1)])
+
+
 def shape_factor(rate_w, group, in_count, in_p, p_width: float) -> dict:
     """The shape factor S: the share of the count window's cosmic rate that
     falls in p_window (a subset of it), per MeV/c of p_window, so the rate in
@@ -346,6 +365,22 @@ def _ratio_pull(a_g: np.ndarray, b_g: np.ndarray) -> float:
     return 0.0 if a == 0 else -1.0
 
 
+def _positive_bins(expect: np.ndarray, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The bins of the fit's chi2, each bin of a non-positive expected rate
+    joined to its neighbour (the one below; above for the first), lowest
+    first, while a bin would stay free. With few tracks the quadratic dips
+    below zero over the window's top bin by less than its own error (2 in
+    100 samples of 90 tracks); that is noise, and the fitted rate is good."""
+    expect, seen = list(expect), list(seen)
+    while min(expect) <= 0 and len(expect) > SHAPE_FIT_DEGREE + 2:
+        low = int(np.argmin(expect))
+        into = low - 1 if low > 0 else 1
+        expect[into] += expect[low]
+        seen[into] += seen[low]
+        del expect[low], seen[low]
+    return np.array(expect), np.array(seen)
+
+
 def shape_fit(rate_w, group, p, in_count, count_window: tuple, p_window: tuple) -> dict:
     """The rate in p_window from the count window's tracks and their own
     shape: a quadratic fitted to them (shape_kernel), read as its average
@@ -357,7 +392,11 @@ def shape_fit(rate_w, group, p, in_count, count_window: tuple, p_window: tuple) 
     factor (per MeV/c), with rel_err. The checks, for a shape a quadratic
     does not follow: chi2 and ndf of the fit in SHAPE_FIT_BIN_MEVC bins
     (Pearson, each bin's variance its expected rate times the sample's
-    effective weight, so empty bins count); cubic_pull, the cubic's share
+    effective weight, so empty bins count; a bin the quadratic is negative
+    over joins its neighbour, and chi2 is -1 with ndf 0 when that would
+    leave no bin free; about 1.2-1.6 per degree of freedom for a sample
+    the quadratic describes, as the fit is a projection, a chi2 minimum
+    only for a flat spectrum); cubic_pull, the cubic's share
     minus the quadratic's over its grouped error; closure_pull, the direct
     share of p_window minus the fit's over its grouped error (one ratio, so
     the two shares' correlation is in it). A pull is -1 when undefined."""
@@ -390,15 +429,17 @@ def shape_fit(rate_w, group, p, in_count, count_window: tuple, p_window: tuple) 
     edges = np.linspace(lo, hi, max(int(round((hi - lo) / SHAPE_FIT_BIN_MEVC)), 4) + 1)
     expect = np.array([(rate_w * shape_kernel(count_window, (e0, e1))(p)).sum()
                        for e0, e1 in zip(edges[:-1], edges[1:])])
-    seen = np.histogram(p, edges, weights=rate_w)[0]
+    expect, seen = _positive_bins(expect, np.histogram(p, edges, weights=rate_w)[0])
     w_eff = (b_g ** 2).sum() / b
-    chi2 = (float(((seen - expect) ** 2 / (expect * w_eff)).sum())
-            if np.all(expect > 0) else -1.0)
+    chi2, ndf = -1.0, 0
+    if np.all(expect > 0):
+        chi2 = float(((seen - expect) ** 2 / (expect * w_eff)).sum())
+        ndf = int(expect.size - (SHAPE_FIT_DEGREE + 1))
     return {"rate": float(a / p_width),
             "rate_rel_err": float(np.sqrt((a_g ** 2).sum()) / a),
             "value": float(share / p_width),
             "rel_err": float(np.sqrt(((a_g - share * b_g) ** 2).sum()) / a),
-            "chi2": chi2, "ndf": int(edges.size - 1 - (SHAPE_FIT_DEGREE + 1)),
+            "chi2": chi2, "ndf": ndf,
             "cubic_pull": _ratio_pull(per_group(rate_w * (g3 - g2)), b_g),
             "closure_pull": _ratio_pull(per_group(rate_w * (in_p - g2)), b_g)}
 
