@@ -7351,7 +7351,7 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
     assert plain.metrics["cosmic_rate_per_s_per_mev"] == 1.0 / 2.5 / 10.0
     assert plain.metrics["shape_factor"] == -1.0
     assert plain.metrics["rate_total_rel_err"] == plain.metrics["rate_rel_err"]
-    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
+    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_method": "factor",
                                               "shape_factor": 0.03})
     assert given.metrics["n_tracks"] == 3 and given.extra["shape_factor_source"] == "given"
     assert given.metrics["rate_total_rel_err"] == -1.0       # a given S's error is unknown
@@ -7361,7 +7361,7 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
     # the shipped row, measured on the official sample
     row = cosmics.find_shape_factor("run1a_v01", (90.0, 130.0), (100.0, 110.0))
     assert row.sample.startswith("nts.mu2e.CosmicSignalOnSpill") and 0.02 < row.value < 0.045
-    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"})
+    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_method": "factor"})
     assert np.isclose(table.metrics["cosmic_rate_per_s_per_mev"], 3 / 2.5 * row.value)
     assert table.extra["shape_factor_source"].startswith("table: " + row.sample)
     assert np.isclose(table.metrics["rate_total_rel_err"],
@@ -7370,11 +7370,11 @@ def test_cosmic_rate_counts_in_count_window_times_the_shape_factor(tmp_dir):
         assert cosmics.find_shape_factor("run1a_v01", (90.0, 130.0),
                                          (100.0, 110.0)).value == 0.05   # the last row
     cases = (({"shape_factor": 0.03}, "count_window"),
-             ({"count_window": "102,130", "shape_factor": 0.03}, "count_window"),
-             ({"count_window": "90,130", "shape_factor": 0.0}, "shape factor"),
-             ({"count_window": "91,130"}, "cosmic_shape"),               # no row
-             ({"count_window": "90,130", "disable_cuts": "no_crv_veto"}, "differs in cuts"),
-             ({"count_window": "90,130", "trkpid_min": 0.5}, "trkpid_min"))
+             ({"count_window": "102,130", "shape_method": "factor", "shape_factor": 0.03}, "count_window"),
+             ({"count_window": "90,130", "shape_method": "factor", "shape_factor": 0.0}, "shape factor"),
+             ({"count_window": "91,130", "shape_method": "factor"}, "cosmic_shape"),               # no row
+             ({"count_window": "90,130", "shape_method": "factor", "disable_cuts": "no_crv_veto"}, "differs in cuts"),
+             ({"count_window": "90,130", "shape_method": "factor", "trkpid_min": 0.5}, "trkpid_min"))
     for params, needle in cases:
         out = _cosmic_rate_run(tmp_dir, files, params)
         assert out.error and needle in out.error, (params, out.error)
@@ -7414,7 +7414,7 @@ def test_cosmic_rate_counts_in_90_140_with_its_own_row(tmp_dir):
     assert np.isclose(row.value, 279 / 938 / 10.0, rtol=1e-3)
     files = {"nts.me.Cosmic.c.001430_00000000.root":
              ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
-    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,140"})
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,140", "shape_method": "factor"})
     assert out.metrics["n_tracks"] == 4
     assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], 4 / 2.5 * row.value)
 
@@ -7424,7 +7424,7 @@ def test_cosmic_rate_takes_a_given_shape_factors_error(tmp_dir):
     and the closure pull, as the table's does."""
     files = {"nts.me.Cosmic.c.001430_00000000.root":
              ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
-    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_factor": 0.03,
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_method": "factor", "shape_factor": 0.03,
                                             "shape_factor_rel_err": 0.05})
     assert out.error is None, out.error
     m = out.metrics
@@ -7433,9 +7433,9 @@ def test_cosmic_rate_takes_a_given_shape_factors_error(tmp_dir):
     assert np.isclose(m["shape_closure_pull"],
                       (1 / 3 - 0.3) / math.sqrt((0.7 ** 2 + 2 * 0.3 ** 2) / 9
                                                 + (0.3 * 0.05) ** 2))
-    cases = (({"count_window": "90,130", "shape_factor_rel_err": 0.05}, "given shape_factor"),
+    cases = (({"count_window": "90,130", "shape_method": "factor", "shape_factor_rel_err": 0.05}, "given shape_factor"),
              ({"shape_factor_rel_err": 0.05}, "count_window"),
-             ({"count_window": "90,130", "shape_factor": 0.03,
+             ({"count_window": "90,130", "shape_method": "factor", "shape_factor": 0.03,
                "shape_factor_rel_err": -0.5}, "-1"))
     for params, needle in cases:
         bad = _cosmic_rate_run(tmp_dir, files, params)
@@ -7449,18 +7449,129 @@ def test_cosmic_rate_reports_the_sample_shape_and_its_closure(tmp_dir):
     plain = _cosmic_rate_run(tmp_dir, files, {})
     for name in ("shape_factor_sample", "shape_factor_sample_rel_err", "shape_closure_pull"):
         assert plain.metrics[name] == -1.0, name
-    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
+    given = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_method": "factor",
                                               "shape_factor": 0.03})
     m = given.metrics
     assert np.isclose(m["shape_factor_sample"], 1 / 3 / 10.0)
     assert np.isclose(m["shape_closure_pull"],
                       (1 / 3 - 0.3) / math.sqrt((0.7 ** 2 + 2 * 0.3 ** 2) / 9))
     row = cosmics.find_shape_factor("run1a_v01", (90.0, 130.0), (100.0, 110.0))
-    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"}).metrics
+    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_method": "factor"}).metrics
     r = row.value * 10.0
     assert np.isclose(table["shape_closure_pull"],
                       (1 / 3 - r) / math.sqrt(((1 - r) ** 2 + 2 * r ** 2) / 9
                                               + (r * row.rel_err) ** 2))
+
+
+def test_cosmic_shape_fit_is_a_weighted_count():
+    """The quadratic fit is the Legendre projection of the count window's
+    tracks: each track counts with a weight g(p), so the 100-110 rate is a
+    weighted count and its error is grouped like count_summary's."""
+    from tools.analyses.fullsim import cosmics
+    count, pw = (90.0, 130.0), (100.0, 110.0)
+    g = cosmics.shape_kernel(count, pw)
+    # x = (p - 110) / 20; g(x) = 0.484375 - 0.1875 x - 0.703125 x^2, whose
+    # mean over a flat 90-130 is the flat share 1/4
+    assert np.allclose(g(np.array([90.0, 110.0, 130.0])), [-0.03125, 0.484375, -0.40625])
+    p = np.array([92.0, 101.0, 104.0, 118.0, 127.0])
+    w = np.array([1.0, 0.5, 2.0, 1.0, 0.25])
+    grp = np.array([0, 1, 1, 2, 3])
+    fit = cosmics.shape_fit(w, grp, p, np.ones(5, bool), count, pw)
+    a, b = np.bincount(grp, weights=w * g(p)), np.bincount(grp, weights=w)
+    r = a.sum() / b.sum()
+    assert np.isclose(fit["rate"], a.sum() / 10.0)
+    assert np.isclose(fit["rate_rel_err"], np.sqrt((a ** 2).sum()) / a.sum())
+    assert np.isclose(fit["value"], r / 10.0)
+    assert np.isclose(fit["rel_err"], np.sqrt(((a - r * b) ** 2).sum()) / a.sum())
+    # closure: the direct 100-110 share against the fit's, grouped as one ratio
+    d = np.bincount(grp, weights=w * (((p >= 100) & (p < 110)) - g(p)))
+    D = d.sum() / b.sum()
+    assert np.isclose(fit["closure_pull"], D / np.sqrt(((d - D * b) ** 2).sum() / b.sum() ** 2))
+    # chi2 in 5 MeV/c bins: Pearson with the sample's effective weight
+    edges = np.linspace(90.0, 130.0, 9)
+    expect = np.array([(w * cosmics.shape_kernel(count, (lo, hi))(p)).sum()
+                       for lo, hi in zip(edges[:-1], edges[1:])])
+    seen = np.histogram(p, edges, weights=w)[0]
+    w_eff = (b ** 2).sum() / b.sum()
+    assert fit["ndf"] == 5 and np.isclose(fit["chi2"], ((seen - expect) ** 2 / (expect * w_eff)).sum())
+    # only tracks in the count window count; fewer than 3 input events refused
+    outside = cosmics.shape_fit(np.append(w, 9.0), np.append(grp, 4), np.append(p, 135.0),
+                                np.append(np.ones(5, bool), False), count, pw)
+    assert np.isclose(outside["rate"], fit["rate"])
+    expect_cosmic_error(lambda: cosmics.shape_fit(w[:3], grp[:3], p[:3], np.ones(3, bool),
+                                                  count, pw), "at least 3", "2")
+
+
+def test_cosmic_shape_fit_follows_a_quadratic_and_flags_what_is_not():
+    from tools.analyses.fullsim import cosmics
+    count, pw = (90.0, 130.0), (100.0, 110.0)
+    # a fine grid of tracks, weighted by a density, each its own input event
+    p = np.linspace(90.0, 130.0, 4001)[:-1] + 0.005
+    x, every = (p - 110.0) / 20.0, np.arange(p.size)
+    in_p = (p >= 100.0) & (p < 110.0)
+
+    def fit(dens):
+        return cosmics.shape_fit(dens, every, p, np.ones(p.size, bool), count, pw)
+
+    quad = 1 + 0.3 * x - 0.6 * x ** 2
+    f = fit(quad)
+    assert np.isclose(f["value"] * 10.0, quad[in_p].sum() / quad.sum(), rtol=1e-5)
+    assert f["chi2"] < 1e-3 and abs(f["cubic_pull"]) < 1e-2 and abs(f["closure_pull"]) < 1e-2
+    # a cubic: the quadratic misses it, and the cubic check sees it
+    cubic = quad + 0.4 * x ** 3
+    f = fit(cubic)
+    assert not np.isclose(f["value"] * 10.0, cubic[in_p].sum() / cubic.sum(), rtol=1e-2)
+    # (4000 tracks of weight about 1: pull 4.5, chi2 44 for 5 degrees of freedom)
+    assert abs(f["cubic_pull"]) > 3 and f["chi2"] > 20
+    # a bump inside 100-110 alone: the direct share sits above the fit
+    bump = quad * (1 + 0.5 * ((p >= 103.0) & (p < 106.0)))
+    assert fit(bump)["closure_pull"] > 2.5                   # 3.1
+    # 90-140 gives 10 bins of 5 MeV/c
+    wide = cosmics.shape_fit(np.ones(5), np.arange(5), np.array([92.0, 101.0, 112.0, 125.0, 138.0]),
+                             np.ones(5, bool), (90.0, 140.0), pw)
+    assert wide["ndf"] == 7
+
+
+def test_cosmic_rate_fits_its_own_shape_by_default(tmp_dir):
+    from tools.analyses.fullsim import cosmics
+    moms = (92.0, 97.0, 103.0, 106.0, 112.0, 118.0, 124.0, 128.0, 135.0)
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(q) for q in moms])}
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130"})
+    assert out.error is None, out.error
+    m, p = out.metrics, np.array(moms[:-1])
+    fit = cosmics.shape_fit(np.full(8, 1 / 2.5), np.arange(8), p, np.ones(8, bool),
+                            (90.0, 130.0), (100.0, 110.0))
+    assert out.extra["shape_method"] == "fit"
+    assert out.extra["shape_factor_source"].startswith("fit")
+    assert np.isclose(m["cosmic_rate_per_s_per_mev"], fit["rate"])
+    assert np.isclose(m["shape_factor"], fit["value"])
+    assert np.isclose(m["shape_factor_rel_err"], fit["rel_err"])
+    # the sample's own S: the fit's error is the rate's, nothing is common
+    assert np.isclose(m["rate_rel_err"], fit["rate_rel_err"])
+    assert m["rate_total_rel_err"] == m["rate_rel_err"]
+    assert m["shape_fit_ndf"] == 5 and np.isclose(m["shape_fit_chi2"], fit["chi2"])
+    assert np.isclose(m["shape_fit_cubic_pull"], fit["cubic_pull"])
+    assert np.isclose(m["shape_factor_sample"], 2 / 8 / 10.0)
+    assert np.isclose(m["shape_closure_pull"], fit["closure_pull"])
+    # shape_method factor: the table's S, as before; the fit's outputs are -1
+    row = cosmics.find_shape_factor("run1a_v01", (90.0, 130.0), (100.0, 110.0))
+    table = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130",
+                                              "shape_method": "factor"})
+    assert np.isclose(table.metrics["cosmic_rate_per_s_per_mev"], 8 / 2.5 * row.value)
+    plain = _cosmic_rate_run(tmp_dir, files, {})
+    for name in ("shape_fit_chi2", "shape_fit_ndf", "shape_fit_cubic_pull"):
+        assert table.metrics[name] == -1.0 and plain.metrics[name] == -1.0, name
+    two = {"nts.me.Cosmic.c.001430_00000000.root":
+           ([0], 2.5, [_cosmic_at(q) for q in (95.0, 104.0, 135.0)])}
+    cases = ((files, {"count_window": "90,130", "shape_method": "poly"}, "shape_method"),
+             (files, {"count_window": "90,130", "shape_factor": 0.03}, "shape_method factor"),
+             (files, {"count_window": "90,130", "shape_factor_rel_err": 0.05},
+              "shape_method factor"),
+             (two, {"count_window": "90,130"}, "at least 3"))
+    for f, params, needle in cases:
+        bad = _cosmic_rate_run(tmp_dir, f, params)
+        assert bad.error and needle in bad.error, (params, bad.error)
 
 
 def test_cosmic_shape_measures_the_share_per_mev(tmp_dir):

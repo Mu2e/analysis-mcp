@@ -303,6 +303,106 @@ def shape_closure(rate_w, group, in_count, in_p, p_width: float,
             "pull": float((share - ref) / np.sqrt(var))}
 
 
+# --- the shape fit -------------------------------------------------------------
+
+# The fit: a quadratic in momentum over the count window, and its checks in
+# bins of this width (MeV/c), against a cubic.
+SHAPE_FIT_DEGREE = 2
+SHAPE_FIT_BIN_MEVC = 5.0
+# Fewer input events than this in the count window cannot fix a quadratic.
+SHAPE_FIT_MIN_EVENTS = 3
+
+
+def shape_kernel(count_window: tuple, p_window: tuple, degree: int = SHAPE_FIT_DEGREE):
+    """g(p) such that the mean of g over the count window's tracks is the
+    share in p_window of their density projected onto polynomials of
+    `degree` (Legendre series in x, the momentum mapped onto [-1, 1]): an
+    unbinned polynomial fit that is a weighted count, so it needs no
+    optimizer and its error is exact. With f(x) = sum_k a_k P_k(x) and
+    a_k = (2k + 1)/2 mean(P_k), the share is sum_k a_k I_k, I_k the integral
+    of P_k over p_window, so g = sum_k (2k + 1)/2 I_k P_k."""
+    from numpy.polynomial import legendre
+
+    lo, hi = count_window
+
+    def x_of(p):
+        return 2.0 * (np.asarray(p, np.float64) - lo) / (hi - lo) - 1.0
+
+    xa, xb = x_of(p_window[0]), x_of(p_window[1])
+    coef = []
+    for k in range(degree + 1):
+        anti = legendre.legint(np.eye(degree + 1)[k][:k + 1])
+        coef.append((2 * k + 1) / 2 * (legendre.legval(xb, anti) - legendre.legval(xa, anti)))
+    return lambda p: legendre.legval(x_of(p), coef)
+
+
+def _ratio_pull(a_g: np.ndarray, b_g: np.ndarray) -> float:
+    """A/B over its grouped error (the formula of shape_factor); 0 when A and
+    its spread are 0, -1 when only the spread is 0 (undefined)."""
+    a, b = a_g.sum(), b_g.sum()
+    var = ((a_g - a / b * b_g) ** 2).sum() / b ** 2
+    if var > 0:
+        return float(a / b / np.sqrt(var))
+    return 0.0 if a == 0 else -1.0
+
+
+def shape_fit(rate_w, group, p, in_count, count_window: tuple, p_window: tuple) -> dict:
+    """The rate in p_window from the count window's tracks and their own
+    shape: a quadratic fitted to them (shape_kernel), read as its average
+    over p_window. Copies of one input event (one group) share an error
+    group, as in count_summary.
+
+    rate: per s per MeV/c of p_window, the weighted count sum(w g) over the
+    width, with rate_rel_err its grouped error; value: the fitted shape
+    factor (per MeV/c), with rel_err. The checks, for a shape a quadratic
+    does not follow: chi2 and ndf of the fit in SHAPE_FIT_BIN_MEVC bins
+    (Pearson, each bin's variance its expected rate times the sample's
+    effective weight, so empty bins count); cubic_pull, the cubic's share
+    minus the quadratic's over its grouped error; closure_pull, the direct
+    share of p_window minus the fit's over its grouped error (one ratio, so
+    the two shares' correlation is in it). A pull is -1 when undefined."""
+    rate_w = np.asarray(rate_w, np.float64)[in_count]
+    group, p = np.asarray(group)[in_count], np.asarray(p, np.float64)[in_count]
+    n_events = np.unique(group).size
+    if n_events < SHAPE_FIT_MIN_EVENTS:
+        raise CosmicError(
+            f"the shape fit needs tracks from at least {SHAPE_FIT_MIN_EVENTS} input "
+            f"events in count_window, and found {n_events}: read more files, or "
+            "scale by the table's shape factor (shape_method factor)")
+    _, group = np.unique(group, return_inverse=True)
+
+    def per_group(weights):
+        return np.bincount(group, weights=weights)
+
+    p_width = p_window[1] - p_window[0]
+    g2 = shape_kernel(count_window, p_window)(p)
+    a_g, b_g = per_group(rate_w * g2), per_group(rate_w)
+    a, b = a_g.sum(), b_g.sum()
+    if a <= 0:
+        raise CosmicError(
+            f"the fitted shape puts no rate in p_window ({a / b:.3g} of the count "
+            "window's): the quadratic does not describe these tracks; read more "
+            "files, or scale by the table's shape factor (shape_method factor)")
+    share = a / b
+    g3 = shape_kernel(count_window, p_window, SHAPE_FIT_DEGREE + 1)(p)
+    in_p = (p >= p_window[0]) & (p < p_window[1])
+    lo, hi = count_window
+    edges = np.linspace(lo, hi, max(int(round((hi - lo) / SHAPE_FIT_BIN_MEVC)), 4) + 1)
+    expect = np.array([(rate_w * shape_kernel(count_window, (e0, e1))(p)).sum()
+                       for e0, e1 in zip(edges[:-1], edges[1:])])
+    seen = np.histogram(p, edges, weights=rate_w)[0]
+    w_eff = (b_g ** 2).sum() / b
+    chi2 = (float(((seen - expect) ** 2 / (expect * w_eff)).sum())
+            if np.all(expect > 0) else -1.0)
+    return {"rate": float(a / p_width),
+            "rate_rel_err": float(np.sqrt((a_g ** 2).sum()) / a),
+            "value": float(share / p_width),
+            "rel_err": float(np.sqrt(((a_g - share * b_g) ** 2).sum()) / a),
+            "chi2": chi2, "ndf": int(edges.size - 1 - (SHAPE_FIT_DEGREE + 1)),
+            "cubic_pull": _ratio_pull(per_group(rate_w * (g3 - g2)), b_g),
+            "closure_pull": _ratio_pull(per_group(rate_w * (in_p - g2)), b_g)}
+
+
 @dataclass(frozen=True)
 class ShapeFactor:
     """A measured shape factor, for cut set `cut_set`'s default selection,

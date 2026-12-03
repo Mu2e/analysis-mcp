@@ -14,7 +14,10 @@ and their rates add: a split sample's main and decay streams go in
 together.
 
 With count_window, tracks are counted in that wider window and their rate
-is scaled to p_window by the shape factor (cosmic_shape).
+is carried to p_window by the shape: by default each sample's own, a
+quadratic fitted to its tracks in count_window (fullsim.cosmics.shape_fit),
+or with shape_method factor the shape factor S of the table or of
+cosmic_shape, measured once on a larger sample.
 """
 
 import math
@@ -36,7 +39,12 @@ METRICS = (
     "max_weight_share", "livetime_s", "n_subruns", "n_datasets", "n_files",
     "n_events", "shape_factor", "shape_factor_rel_err", "rate_total_rel_err",
     "shape_factor_sample", "shape_factor_sample_rel_err", "shape_closure_pull",
+    "shape_fit_chi2", "shape_fit_ndf", "shape_fit_cubic_pull",
 )
+
+# How a count in count_window is carried to p_window: the sample's own
+# fitted shape, or a shape factor S measured elsewhere.
+SHAPE_FIT, SHAPE_FACTOR = "fit", "factor"
 
 
 def run(context: RunContext) -> RunOutcome:
@@ -51,17 +59,31 @@ def run(context: RunContext) -> RunOutcome:
                 f"p_window {params['p_window']!r} must be finite: the rate is "
                 "per MeV/c of it")
         extra.update(sel, p_window=[p_lo, p_hi])
-        # tracks are counted in p_window, or in count_window and scaled by S
+        # tracks are counted in p_window, or in count_window and carried to
+        # p_window by the sample's fitted shape or by S
+        method = params["shape_method"].strip()
+        if method not in (SHAPE_FIT, SHAPE_FACTOR):
+            raise cosmics.CosmicError(
+                f"shape_method {method!r} must be {SHAPE_FIT!r} (the sample's own "
+                f"shape) or {SHAPE_FACTOR!r} (a shape factor measured elsewhere)")
+        given = params["shape_factor"] >= 0 or params["shape_factor_rel_err"] != -1
         window, shape = (p_lo, p_hi), {"value": -1.0, "rel_err": -1.0, "source": "none"}
         if params["count_window"].strip():
             window = parse_window(params["count_window"], "count_window", "MeV/c")
             cosmics.check_windows(window, (p_lo, p_hi))
-            shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"],
-                                         params["shape_factor_rel_err"])
-        elif params["shape_factor"] >= 0 or params["shape_factor_rel_err"] != -1:
+            if method == SHAPE_FACTOR:
+                shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"],
+                                             params["shape_factor_rel_err"])
+            elif given:
+                raise cosmics.CosmicError(
+                    "shape_factor and shape_factor_rel_err are for shape_method factor; "
+                    "shape_method fit (the default) measures each sample's own shape")
+        elif given:
             raise cosmics.CosmicError("shape_factor and its error scale a count in "
                                       "count_window: set count_window too")
-        extra.update(count_window=list(window), shape_factor_source=shape["source"])
+        else:
+            method = "none"
+        extra.update(count_window=list(window), shape_method=method)
         groups = cosmics.dataset_groups(list(context.input_paths))
         sample = cosmics.load_sample(groups, lambda path: reduce_file(
             path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
@@ -76,6 +98,13 @@ def run(context: RunContext) -> RunOutcome:
                 f"and {time_window[0]:g}-{time_window[1]:g} ns: the rate is "
                 "unmeasured, not zero. Read more files, or count in a wider "
                 "count_window to see whether any track is near.")
+        fit = None
+        if method == SHAPE_FIT:
+            fit = cosmics.shape_fit(sample["rate_w"], sample["group"], ev["p"], inside,
+                                    window, (p_lo, p_hi))
+            shape = {"value": fit["value"], "rel_err": fit["rel_err"],
+                     "source": f"fit: quadratic in {window[0]:g}-{window[1]:g} MeV/c"}
+        extra["shape_factor_source"] = shape["source"]
     except (cosmics.CosmicError, EventNtupleError, FullsimError, CutError) as exc:
         return RunOutcome(error=str(exc), extra=extra)
 
@@ -83,18 +112,22 @@ def run(context: RunContext) -> RunOutcome:
         """A counted rate per s as per s per MeV/c of p_window."""
         return rate * shape["value"] if shape["value"] > 0 else rate / (p_hi - p_lo)
     # the count's error and S's, for an absolute rate; -1 for a given S
-    # passed without its error
-    total_rel_err = summary["rate_rel_err"]
-    if shape["value"] > 0:
+    # passed without its error. A fitted S is the sample's own: its error is
+    # the rate's, nothing is common to the samples compared.
+    rate_rel_err = fit["rate_rel_err"] if fit else summary["rate_rel_err"]
+    total_rel_err = rate_rel_err
+    if shape["value"] > 0 and not fit:
         total_rel_err = (math.hypot(total_rel_err, shape["rel_err"])
                          if shape["rel_err"] >= 0 else -1.0)
-    # the sample's own shape against S: the per-design closure check
+    # the sample's own share of p_window against S, or against its fit
     closure = {"value": -1.0, "rel_err": -1.0, "pull": -1.0}
     if shape["value"] > 0:
         closure = cosmics.shape_closure(
             sample["rate_w"], sample["group"], inside,
             inside & cosmics.in_window(ev["p"], (p_lo, p_hi)), p_hi - p_lo,
-            shape["value"], shape["rel_err"])
+            shape["value"], -1.0 if fit else shape["rel_err"])
+        if fit:   # one ratio: the fit and the direct share share their tracks
+            closure["pull"] = fit["closure_pull"]
     datasets = sample["datasets"]
     extra["datasets"] = {}
     for index, (name, ds) in enumerate(datasets.items()):
@@ -106,7 +139,7 @@ def run(context: RunContext) -> RunOutcome:
             "rate_per_s_per_mev": per_mev(float(sample["rate_w"][mine].sum()))}
     metrics = {
         "cosmic_rate_per_s_per_mev": per_mev(summary["sum_w"]),
-        "rate_rel_err": summary["rate_rel_err"],
+        "rate_rel_err": rate_rel_err,
         "n_tracks": float(summary["n_tracks"]),
         "sum_w": float(sample["w"][inside].sum()),
         "n_eff": summary["n_eff"],
@@ -122,6 +155,9 @@ def run(context: RunContext) -> RunOutcome:
         "shape_factor_sample": closure["value"],
         "shape_factor_sample_rel_err": closure["rel_err"],
         "shape_closure_pull": closure["pull"],
+        "shape_fit_chi2": fit["chi2"] if fit else -1.0,
+        "shape_fit_ndf": float(fit["ndf"]) if fit else -1.0,
+        "shape_fit_cubic_pull": fit["cubic_pull"] if fit else -1.0,
     }
     return RunOutcome(metrics=metrics, extra=extra)
 
@@ -169,7 +205,11 @@ def summarize(metrics: dict[str, float]) -> str:
         f"{metrics['livetime_s']:.6g} s of cosmics over "
         f"{metrics['n_subruns']:.0f} subruns, {metrics['n_datasets']:.0f} "
         f"dataset(s), {metrics['n_files']:.0f} files"
-        + (f", scaled by the shape factor {metrics['shape_factor']:.4g} per MeV/c."
+        + (f", carried to p_window by its fitted shape ({metrics['shape_factor']:.4g} "
+           f"per MeV/c, chi2 {metrics['shape_fit_chi2']:.3g} for "
+           f"{metrics['shape_fit_ndf']:.0f}, cubic pull {metrics['shape_fit_cubic_pull']:.2g})."
+           if metrics["shape_fit_ndf"] > 0 else
+           f", scaled by the shape factor {metrics['shape_factor']:.4g} per MeV/c."
            if metrics["shape_factor"] > 0 else ".")
     )
 
@@ -186,8 +226,9 @@ SPEC = AnalysisSpec(
         "event weight (the FamilySplit weight where its file stores one, "
         "else 1) over the livetime its dataset's ntuples "
         "store; datasets (e.g. a split sample's main and decay streams) add "
-        "their rates. With count_window, tracks are counted there and scaled "
-        "to p_window by the shape factor (see cosmic_shape). Feeds "
+        "their rates. With count_window, tracks are counted there and carried "
+        "to p_window by the sample's own fitted shape (shape_method fit) or "
+        "by a shape factor (shape_method factor, see cosmic_shape). Feeds "
         "fullsim_sensitivity's cosmic_rate_per_s_per_mev "
         "with cosmic_source 'rate'."
     ),
@@ -214,16 +255,31 @@ SPEC = AnalysisSpec(
             name="count_window",
             description="Count tracks in this wider window instead "
                         "('p_low,p_high' MeV/c, containing p_window; 90,130 "
-                        "gives about 3 times the tracks) and scale their rate "
-                        "to p_window by the shape factor. rate_rel_err leaves "
-                        "out the shape factor's error (the same for every "
-                        "sample compared); rate_total_rel_err includes it. "
-                        "Empty (the default): count in p_window.",
+                        "gives about 3 times the tracks) and carry their rate "
+                        "to p_window as shape_method says. Empty (the "
+                        "default): count in p_window.",
             default="", kind="text", allow_empty=True,
         ),
         ParamSpec(
+            name="shape_method",
+            description="With count_window, how its rate is carried to "
+                        "p_window. 'fit' (the default): the sample's own "
+                        "shape, a quadratic fitted to its tracks in "
+                        "count_window (unbinned, as a weighted count) and "
+                        "averaged over p_window; rate_rel_err includes the "
+                        "fit's error, and shape_fit_chi2 (5 MeV/c bins), "
+                        "shape_fit_cubic_pull and shape_closure_pull (the "
+                        "direct share against the fit's) check it. 'factor': "
+                        "the shape factor S (shape_factor, or the table's), "
+                        "measured once on a larger sample; rate_rel_err leaves "
+                        "out S's error (the same for every sample compared), "
+                        "rate_total_rel_err includes it, and "
+                        "shape_closure_pull checks the sample against S.",
+            default=SHAPE_FIT, kind="text",
+        ),
+        ParamSpec(
             name="shape_factor",
-            description="With count_window: the shape factor (per MeV/c), "
+            description="With shape_method factor: the shape factor (per MeV/c), "
                         "as cosmic_shape measures it. -1 (the default): the "
                         "tabulated one, for the cut set's default selection "
                         "on the official cosmic sample; a study that changes "
