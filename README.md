@@ -1377,11 +1377,13 @@ The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
 
 With `count_window` (e.g. 90,130, about 3 times the tracks), tracks are
 counted there and the rate in `p_window` is their rate times the shape factor
-S (`cosmic_shape`): `shape_factor` when given, else the table's
+S (`cosmic_shape`): `shape_factor` when given (with its error
+`shape_factor_rel_err`, as `cosmic_shape` reports it), else the table's
 (`fullsim/cosmics.py` `SHAPE_FACTORS`, add-only), which holds only for the cut
 set's default selection; another selection is refused. `rate_rel_err` leaves
 out S's error, which is the same for every sample compared;
-`rate_total_rel_err` includes it, for an absolute rate (-1 for a given S).
+`rate_total_rel_err` includes it, for an absolute rate (-1 for a given S
+passed without its error).
 Each run also checks S on its own sample: `shape_factor_sample` is the
 sample's own S (its error `shape_factor_sample_rel_err`), and
 `shape_closure_pull` is (own share - S's share) over the spread the own
@@ -1805,7 +1807,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-381 tests, none of which start a mu2e job. Only one reaches SAM:
+382 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

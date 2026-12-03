@@ -7419,6 +7419,29 @@ def test_cosmic_rate_counts_in_90_140_with_its_own_row(tmp_dir):
     assert np.isclose(out.metrics["cosmic_rate_per_s_per_mev"], 4 / 2.5 * row.value)
 
 
+def test_cosmic_rate_takes_a_given_shape_factors_error(tmp_dir):
+    """cosmic_shape's error passes through with its S: into the total error
+    and the closure pull, as the table's does."""
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(p) for p in (95.0, 104.0, 120.0, 135.0)])}
+    out = _cosmic_rate_run(tmp_dir, files, {"count_window": "90,130", "shape_factor": 0.03,
+                                            "shape_factor_rel_err": 0.05})
+    assert out.error is None, out.error
+    m = out.metrics
+    assert m["shape_factor_rel_err"] == 0.05
+    assert np.isclose(m["rate_total_rel_err"], math.hypot(m["rate_rel_err"], 0.05))
+    assert np.isclose(m["shape_closure_pull"],
+                      (1 / 3 - 0.3) / math.sqrt((0.7 ** 2 + 2 * 0.3 ** 2) / 9
+                                                + (0.3 * 0.05) ** 2))
+    cases = (({"count_window": "90,130", "shape_factor_rel_err": 0.05}, "given shape_factor"),
+             ({"shape_factor_rel_err": 0.05}, "count_window"),
+             ({"count_window": "90,130", "shape_factor": 0.03,
+               "shape_factor_rel_err": -0.5}, "-1"))
+    for params, needle in cases:
+        bad = _cosmic_rate_run(tmp_dir, files, params)
+        assert bad.error and needle in bad.error, (params, bad.error)
+
+
 def test_cosmic_rate_reports_the_sample_shape_and_its_closure(tmp_dir):
     from tools.analyses.fullsim import cosmics
     files = {"nts.me.Cosmic.c.001430_00000000.root":

@@ -56,10 +56,11 @@ def run(context: RunContext) -> RunOutcome:
         if params["count_window"].strip():
             window = parse_window(params["count_window"], "count_window", "MeV/c")
             cosmics.check_windows(window, (p_lo, p_hi))
-            shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"])
-        elif params["shape_factor"] >= 0:
-            raise cosmics.CosmicError("shape_factor scales a count in count_window: "
-                                      "set count_window too")
+            shape = resolve_shape_factor(sel, window, (p_lo, p_hi), params["shape_factor"],
+                                         params["shape_factor_rel_err"])
+        elif params["shape_factor"] >= 0 or params["shape_factor_rel_err"] != -1:
+            raise cosmics.CosmicError("shape_factor and its error scale a count in "
+                                      "count_window: set count_window too")
         extra.update(count_window=list(window), shape_factor_source=shape["source"])
         groups = cosmics.dataset_groups(list(context.input_paths))
         sample = cosmics.load_sample(groups, lambda path: reduce_file(
@@ -81,8 +82,8 @@ def run(context: RunContext) -> RunOutcome:
     def per_mev(rate: float) -> float:
         """A counted rate per s as per s per MeV/c of p_window."""
         return rate * shape["value"] if shape["value"] > 0 else rate / (p_hi - p_lo)
-    # the count's error and S's, for an absolute rate; -1 for a given S, whose
-    # error this analysis does not know
+    # the count's error and S's, for an absolute rate; -1 for a given S
+    # passed without its error
     total_rel_err = summary["rate_rel_err"]
     if shape["value"] > 0:
         total_rel_err = (math.hypot(total_rel_err, shape["rel_err"])
@@ -126,15 +127,22 @@ def run(context: RunContext) -> RunOutcome:
 
 
 def resolve_shape_factor(sel: dict, count_window: tuple, p_window: tuple,
-                         given: float) -> dict:
+                         given: float, given_rel_err: float = -1.0) -> dict:
     """The shape factor a count in count_window is scaled by: `given` when
-    positive, else the tabulated one (fullsim.cosmics.SHAPE_FACTORS), which
-    holds only for the cut set's default selection."""
+    positive, with its relative error `given_rel_err` (-1: unknown), else
+    the tabulated one (fullsim.cosmics.SHAPE_FACTORS), which holds only for
+    the cut set's default selection."""
+    if given_rel_err != -1 and given_rel_err < 0:
+        raise FullsimError(f"shape_factor_rel_err {given_rel_err:g} must be -1 "
+                           "(unknown) or at least 0")
+    if given_rel_err >= 0 and given <= 0:
+        raise FullsimError("shape_factor_rel_err is the error of a given shape_factor; "
+                           "the table's shape factor brings its own")
     if given == 0:
         raise FullsimError("a shape factor of 0 scores no cosmics; pass the one "
                            "cosmic_shape measures, or -1 for the table's")
     if given > 0:
-        return {"value": float(given), "rel_err": -1.0, "source": "given"}
+        return {"value": float(given), "rel_err": float(given_rel_err), "source": "given"}
     advice = ("measure it with cosmic_shape on the study's own nominal cosmic "
               "sample, with this selection, and pass it as shape_factor")
     differ = selection_differences(sel)
@@ -221,6 +229,15 @@ SPEC = AnalysisSpec(
                         "on the official cosmic sample; a study that changes "
                         "the field or the geometry measures its own.",
             default=-1.0,
+        ),
+        ParamSpec(
+            name="shape_factor_rel_err",
+            description="With a given shape_factor: its relative error, as "
+                        "cosmic_shape reports it. It goes into "
+                        "rate_total_rel_err and shape_closure_pull, as the "
+                        "table's does. -1 (the default): unknown, and "
+                        "rate_total_rel_err is -1.",
+            default=-1.0, minimum=-1.0,
         ),
     ),
     input_hint=(
