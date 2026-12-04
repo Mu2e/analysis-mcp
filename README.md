@@ -13,7 +13,9 @@ deposition and approximate step-count occupancy (`edep`), event counts
 (`count`), muon stopping rate (`muon_stop_rate`), approximate CE sensitivity
 (`approx_ce_sensitivity`) and its full-simulation counterpart
 (`fullsim_sensitivity`), the cosmic-ray background rate after its cuts
-(`cosmic_rate`), muon stops per material (`stop_materials`), the
+(`cosmic_rate`, counted in its range, or in a wider one carried there by
+the sample's own fitted shape) and the shape factor that can carry it
+instead (`cosmic_shape`), muon stops per material (`stop_materials`), the
 online trigger's efficiency, rate and processing time (`trigger_efficiency`,
 `trigger_rate`, `trigger_timing`), the trigger efficiency read from
 EventNtuples, overall and as a function of a variable
@@ -84,7 +86,7 @@ tools/
     edep_occupancy_combine.py  adds those histograms over pileup components
     fullsim/                   full-simulation analyses of EventNtuple
       eventntuple.py           reading EventNtuple/ntuple; MC origin of a track
-      cuts.py                  the CE-like track cuts (pyfitter cut set run1a_tsda)
+      cuts.py                  the CE-like track cuts (cut set run1a_v01)
       cosmics.py               the cosmic background: datasets, stored livetime, weights
       sensitivity.py           fullsim_sensitivity: S/sqrt(B) in the best window
   analysis_tools.py   the MCP tools: list_analyses, run_analysis
@@ -128,6 +130,7 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `stop_materials` | `nts.*.root` file(s) from the stop-finding job (e.g. MuBeam) | muon stops per material, and per generated event for the `n_gen_events` you supply |
 | `fullsim_sensitivity` | reconstructed CE-mixed-with-pileup EventNtuple `nts.*.root` file(s), e.g. CeMLeadingLogMix1BB | `S/sqrt(B)` for the best momentum window, as `approx_ce_sensitivity`, with the signal efficiency and detector response measured after the CE-like cuts |
 | `cosmic_rate` | cosmic EventNtuple `nts.*.root` file(s), e.g. a design point's split main and decay streams | the cosmic-ray background rate per second per MeV/c after `fullsim_sensitivity`'s cuts, each event counting its weight over its dataset's stored livetime, datasets adding; feeds `fullsim_sensitivity` with `cosmic_source` `rate` |
+| `cosmic_shape` | cosmic EventNtuple `nts.*.root` file(s) | the share of the cosmic rate in 90-130 MeV/c that falls in 100-110, per MeV/c, after `fullsim_sensitivity`'s cuts; feeds `cosmic_rate`'s `shape_factor` (`shape_method` `factor`) |
 | `trigger_efficiency` | signal digi art file(s) | fraction of events passing any of the given trigger paths, and per path |
 | `trigger_rate` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger rate in Hz averaged over the cycle (duty factor from `batch_mode`) and on spill, overall and per path |
 | `trigger_timing` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger processing time per event: mean, median, tail; per path and per module |
@@ -1226,15 +1229,15 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
 `/pnfs/mu2e/tape/phy-nts/nts/mu2e/CeMLeadingLogMix1BB/MDC2025au_best_v1_1-001/`.
 `fullsim/README.md` says how to run it.
 
-1. **Cuts**: pyfitter's `run1a_tsda` cut set (`cut_set`, the only one
-   supported), track by track, as its `Analyze.define_cuts` applies them
+1. **Cuts**: the cut set `run1a_v01` (`cut_set`; pyfitter's `run1a_tsda`,
+   the only version so far; versions are added, never edited), track by track, as its `Analyze.define_cuts` applies them
    and in its order (`fullsim/cuts.py`): the Run 1A track selection with the
    signed-d0 window and the TSDA veto (ConvAna set 79) and a 540-1650 ns
    time window (pyfitter's `within_t0_540`). On by default: every cut pyfitter switches on for the set
    except its fit ranges (`in_mom_range`, `within_t0`), which the momentum
    scan and `time_window` stand in for. Add or drop cuts by name with
    `enable_cuts` / `disable_cuts`, and move the `trkqual_min` / `trkpid_min`
-   thresholds (default: the set's, 0.145 and 0.574 for `run1a_tsda`). `or_trigger` passes an event that any of
+   thresholds (default: the set's, 0.145 and 0.574 for `run1a_v01`). `or_trigger` passes an event that any of
    `trigger_paths` accepted, by default the production tracker paths
    `apr_TrkDe_80m70p` or `cpr_TrkDe_80m70p`, as in pyfitter. With every cut
    on, the cut flow on a CE mix file matches pyfitter's cut for cut. The cut
@@ -1343,7 +1346,7 @@ response, and momentum vs time.
 
 On `nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.001430_00000000.root`
 (20000 generated, 8212 reaching the ntuple: acceptance 0.41; about 6 s),
-3595 CE pass the `run1a_tsda` cuts in 540-1650 ns: efficiency 0.18. For
+3595 CE pass the `run1a_v01` cuts in 540-1650 ns: efficiency 0.18. For
 1e18 POT (7.67e14 stopped mu-, 46.7 conversions at R_mue = 1e-13) the best
 window is [103.5, 104.7] MeV/c with S = 5.62, DIO 0.0011 and, with
 `cosmic_source` `rate`, cosmics 1.90: S/sqrt(B) = 4.07. The MDC2025au cosmic
@@ -1372,6 +1375,91 @@ weights), `n_eff`, `max_weight_share`, `livetime_s`, `n_subruns`,
 `n_datasets`, `n_files`, `n_events`; each dataset's rate is in the extra.
 The rate goes to `fullsim_sensitivity` as `cosmic_rate_per_s_per_mev` with
 `cosmic_source` `rate`.
+
+With `count_window` (e.g. 90,130, about 3 times the tracks), tracks are
+counted there and their rate is carried to `p_window` as `shape_method` says.
+
+`count_window` can take its top from the sample: `90,95%` counts from
+90 MeV/c up to the momentum below which 95% of the rate above 90 lies
+(`fullsim/cosmics.py` `window_top`). Counted cosmics end in a thin tail,
+the top 5% (130-140 MeV/c at the nominal field), that a quadratic does not
+follow, and the tail moves with the DS field. With `90,95%` the window is
+90-130 at the nominal field (its top is 128-131 on the official sample, on
+two Mu2eBO nominal samples and on five target designs) and follows the tail
+elsewhere, so one setting serves target and field studies. When the tracks
+end inside `p_window` there is nothing above it to fit, and the run counts
+in `p_window` (`shape_method` `none`, the reason in `shape_factor_source`).
+The window used is `count_window` in the result. Checked on the official
+sample's tracks shifted to a DS field scaled by 0.75-1.10 (a model: each
+momentum times the scale, not a simulation): in 1000 samples of 180 tracks
+per field value every fit gave a rate and the reported error matched the
+spread; the run counts in `p_window` in 3% of samples at 0.85 and 97% at
+0.80. A fixed 90-130 holds the tail at a lower field (chi2 10-16 for 5 at
+0.93-0.97): use it at the nominal field only.
+
+`shape_method` `fit` (the default) uses the sample's own shape: a quadratic
+in momentum fitted to its tracks in `count_window`, averaged over
+`p_window` (`fullsim/cosmics.py` `shape_fit`). The fit is the Legendre
+projection of the tracks onto a quadratic, so it is unbinned and is itself a
+weighted count: each track counts with a weight g(p), larger near
+`p_window` and smaller or negative near the window's edges. It needs no
+optimizer, and its error is grouped by input event exactly as a plain
+count's. `shape_factor` is the fitted S, and `rate_rel_err` and
+`rate_total_rel_err` are both the fitted rate's error, since S is the
+sample's own. Three checks, for a shape a quadratic does not follow:
+`shape_fit_chi2` for `shape_fit_ndf` degrees of freedom (bins of 5 MeV/c,
+Pearson with the sample's effective weight; a bin the quadratic is negative
+over joins its neighbour, and chi2 is -1 with 0 degrees of freedom when
+that would leave no bin free), `shape_fit_cubic_pull` (the cubic's share minus the
+quadratic's, over its error) and `shape_closure_pull` (the direct share of
+`p_window` minus the fit's, over its error, as one ratio so their
+correlation is in it). For a sample the quadratic describes,
+`shape_fit_chi2` comes out about 1.2-1.6 per degree of freedom on the
+cosmic spectrum, not 1: the fit is a projection, a chi2 minimum only for a
+flat spectrum. It needs tracks from at least 3 input events. On
+toys drawn from the official sample's tracks, at 180 tracks in 90-130 the
+fit's error on the 100-110 rate is 8.3%, a direct 100-110 count's 13.0%,
+and a fixed S's 7.1% plus S's own 5%. A fixed S is wrong where a design
+changes the shape: the DS field moves S by about 1.2-2.4% per 1% of field.
+
+`shape_method` `factor` scales by the shape factor S (`cosmic_shape`):
+`shape_factor` when given (with its error `shape_factor_rel_err`, as
+`cosmic_shape` reports it), else the table's (`fullsim/cosmics.py`
+`SHAPE_FACTORS`, add-only), which holds only for the cut set's default
+selection; another selection is refused. `rate_rel_err` leaves out S's
+error, which is the same for every sample compared; `rate_total_rel_err`
+includes it, for an absolute rate (-1 for a given S passed without its
+error). Each run checks S on its own sample: `shape_factor_sample` is the
+sample's own S (its error `shape_factor_sample_rel_err`), and
+`shape_closure_pull` is (own share - S's share) over the spread the own
+share would have if S held, with S's error in quadrature. The `p_window`
+tracks are a subset of the counted ones, so this is the conditional test; a
+direct rate is the scaled one times `shape_factor_sample` / `shape_factor`.
+One sample sees only a large shift (about 25% at 2 sigma for 180 tracks):
+combine the pulls over many samples.
+
+Without `count_window` the shape outputs are -1.
+
+## cosmic_shape
+
+S = (rate in `p_window`) / (rate in `count_window` x width of `p_window`),
+defaults 100,110 and 90,130 MeV/c, with `cosmic_rate`'s selection. A ratio
+within one sample, so a wrong stored livetime cancels; its error groups copies
+of one input event. Metrics: `shape_factor`, `shape_factor_rel_err`,
+`n_tracks_count`, `n_tracks_p`, `n_files`, `n_events`; `default_selection` in
+the extra says whether a table row may come from it. The table's `run1a_v01`
+row is 0.03142 per MeV/c (relative error 0.050, 279 of 888 tracks) from all
+500 files of `nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root` (on tape:
+prestage it). A second row counts in 90-140 (no track is counted above 140):
+0.02974 per MeV/c (0.050, 279 of 938), 6% more tracks. Do not count below
+90: there, split per-design samples hold rare unsplit tracks of weight about
+1. A study that changes the field or the geometry measures its own.
+
+![S on the official cosmic sample](docs/cosmic_shape.png)
+
+The spectrum peaks around 100-110 MeV/c, so the 100-110 average and a smooth
+fit read at the signal window give the same S (0.0314); the fit changes by
+under 1.6% for window centres 101-108.
 
 ## The occupancy analyses
 
@@ -1765,7 +1853,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-373 tests, none of which start a mu2e job. Only one reaches SAM:
+388 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

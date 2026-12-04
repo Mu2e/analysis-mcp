@@ -1,9 +1,13 @@
 """The CE-like track selection: a pyfitter cut set (config.py VERSION_CUTS,
-cuts as analyze.py Analyze.define_cuts applies them). One is supported:
-'run1a_tsda', the Run 1A track selection with the signed-d0 cut and the TSDA
-intersection veto (Mu2eEvtAna ConvAna set 79), with the CE time window
-540-1650 ns (pyfitter's within_t0_540). The set is still named (cut_set) so
-callers that pass it keep working and a result says what it used.
+cuts as analyze.py Analyze.define_cuts applies them).
+
+Cut sets are versions. A version's thresholds, default cuts, time window and
+the veto constants below never change; a change is a new version (run1a_v02)
+added after the old one, so a number measured with a version (a cosmic shape
+factor, a result on a leaderboard) keeps meaning what it meant. One version
+exists: 'run1a_v01', pyfitter's 'run1a_tsda', the Run 1A track selection
+with the signed-d0 cut and the TSDA intersection veto (Mu2eEvtAna ConvAna
+set 79), with the CE time window 540-1650 ns (pyfitter's within_t0_540).
 
 Every cut is a track-level mask (events x tracks). A cut on a segment
 quantity applies at one surface, as in pyfitter:
@@ -46,16 +50,17 @@ class CutSet:
     time_window_ns: tuple
 
 
-# 'run1a_tsda' is pyfitter's 'run1a' (identical thresholds) with tsda_veto,
-# as ConvAna set 79.
+# The versions, oldest first; add new ones, never edit one. 'run1a_v01' is
+# pyfitter's 'run1a_tsda': its 'run1a' (identical thresholds) with
+# tsda_veto, as ConvAna set 79.
 CUT_SETS: dict[str, CutSet] = {
-    "run1a_tsda": CutSet("run1a_tsda", trkpid_min=0.574,
+    "run1a_v01": CutSet("run1a_v01", trkpid_min=0.574,
                          tandip_window=(0.56, 0.8787), trkqual_min=0.145,
                          t0err_max_ns=0.81, min_active_hits=17,
                          d0_window_mm=(-60.0, 94.0),
                          time_window_ns=(540.0, 1650.0)),
 }
-CUT_SET = "run1a_tsda"            # the only one
+CUT_SET = "run1a_v01"             # the newest version, the default
 TRKPID_MIN = CUT_SETS[CUT_SET].trkpid_min
 TANDIP_WINDOW = CUT_SETS[CUT_SET].tandip_window
 TRKQUAL_MIN = CUT_SETS[CUT_SET].trkqual_min
@@ -70,7 +75,7 @@ UPSTREAM_VETO_DT_NS = (40.0, 110.0)
 # Two downstream e+- tracks closer in time than this veto each other.
 MULTI_TRK_DT_NS = 150.0
 # pyfitter's fit ranges, as cuts: its default momentum fit range, and
-# run1a_tsda's time range.
+# run1a_v01's time range.
 MOM_RANGE_MEVC = (100.0, 110.0)
 T0_WINDOW_NS = (540.0, 1650.0)
 

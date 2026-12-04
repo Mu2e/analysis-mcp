@@ -5,7 +5,7 @@ but with the signal efficiency, shape and detector response measured from
 reconstructed CE events mixed with pileup (CeMLeadingLogMix1BB EventNtuple
 files) instead of from EdepAna's truth-level tree:
 
-1. Select CE-like tracks with pyfitter's run1a_tsda cut set (cuts.py),
+1. Select CE-like tracks with the run1a_v01 cut set (cuts.py; pyfitter's run1a_tsda),
    with a 540-1650 ns time window, file by file.
    Each surviving event is represented by its first selected track: its
    momentum and time at the tracker front, its MC origin
@@ -214,6 +214,22 @@ def parse_window(text: str, name: str = "time_window", unit: str = "ns") -> tupl
             f"'low,high' ({unit}) with the low below the high"
         )
     return values[0], values[1]
+
+
+def default_selection(cut_set: str = CUT_SET) -> dict:
+    """The selection a cut-set version means: selection_settings with every
+    cut setting at its default."""
+    defaults = {param.name: param.default for param in SPEC.parameters}
+    return selection_settings({**defaults, "cut_set": cut_set})
+
+
+def selection_differences(sel: dict) -> list[str]:
+    """The settings in which `sel` differs from its cut set's default
+    selection. The trigger paths are OR'ed, so their order does not count."""
+    default = default_selection(sel["cut_set"])
+    if sorted(sel["trigger_paths"]) == sorted(default["trigger_paths"]):
+        sel = {**sel, "trigger_paths": default["trigger_paths"]}
+    return [key for key in default if sel[key] != default[key]]
 
 
 def selection_settings(params: dict) -> dict:
@@ -891,7 +907,7 @@ SPEC = AnalysisSpec(
         "approx_ce_sensitivity: the signal efficiency, momentum shape and "
         "detector response are measured from reconstructed CE mixed with "
         "pileup (CeMLeadingLogMix1BB EventNtuple files) after pyfitter's "
-        "CE-like cuts (run1a_tsda). Signal and DIO (theory spectrum "
+        "CE-like cuts (cut set run1a_v01). Signal and DIO (theory spectrum "
         "folded with that response) are normalized to the stopped mu- NPOT "
         "gives, as Production's normalizations.py; cosmics are measured on "
         "the matching official cosmic mix or the cosmic ntuples named (same "
@@ -1109,11 +1125,12 @@ SPEC = AnalysisSpec(
         ),
         ParamSpec(
             name="cut_set",
-            description="The pyfitter cut set (config.py VERSION_CUTS) the "
-                        "thresholds and default cuts come from. Only "
-                        "run1a_tsda is supported (the Run 1A selection with "
-                        "the signed-d0 window and the TSDA veto, which needs "
-                        "trk.tsdainter): "
+            description="The cut-set version the thresholds, default cuts "
+                        "and time window come from. Versions are added, never "
+                        "edited, so a version names one selection for good. "
+                        "One exists: run1a_v01, pyfitter's run1a_tsda (the "
+                        "Run 1A selection with the signed-d0 window and the "
+                        "TSDA veto, which needs trk.tsdainter): "
                         + ", ".join(default_cuts(CUT_SET)) + ".",
             default=CUT_SET, kind="text",
         ),

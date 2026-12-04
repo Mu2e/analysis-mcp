@@ -23,6 +23,8 @@ add. An event's weight is the FamilySplit weight where its file stores one
 """
 
 import glob
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +227,264 @@ def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> 
     return {"sum_w": sum_w, "rate_rel_err": float(np.sqrt(squares) / sum_w),
             "n_eff": sum_w ** 2 / squares, "n_tracks": int(w.size),
             "max_weight_share": float(w.max() / sum_w)}
+
+
+# --- the shape factor ---------------------------------------------------------
+
+# Where cosmic tracks are counted to measure the 100-110 MeV/c rate with more
+# statistics: counted cosmics lie in about 80-140 MeV/c, and 90-130 holds
+# about 3 times the tracks of 100-110.
+COUNT_WINDOW = (90.0, 130.0)
+
+
+def in_window(p, window: tuple) -> np.ndarray:
+    """Which momenta lie in window [low, high)."""
+    return (np.asarray(p) >= window[0]) & (np.asarray(p) < window[1])
+
+
+def check_windows(count_window: tuple, p_window: tuple) -> None:
+    """The count window must be finite and contain p_window."""
+    (lo, hi), (p_lo, p_hi) = count_window, p_window
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= p_lo < p_hi <= hi):
+        raise CosmicError(
+            f"count_window {lo:g},{hi:g} must be finite and contain p_window "
+            f"{p_lo:g},{p_hi:g}: the shape factor is the share of its tracks "
+            "that fall in p_window")
+
+
+def window_top(rate_w, p, counts, low: float, share: float) -> float:
+    """A count window's top taken from the sample: the momentum below which
+    `share` of the counted rate at or above `low` lies (the first counted
+    momentum at which the rate summed up from `low` reaches that share).
+    Counted cosmics end in a thin tail, the top 5% above 90 MeV/c (130-140 at
+    the nominal field), that a quadratic does not follow and that moves with
+    the DS field; a share of 0.95 ends the window before it wherever it is."""
+    rate_w, p = np.asarray(rate_w, np.float64), np.asarray(p, np.float64)
+    above = np.asarray(counts, bool) & (p >= low)
+    if not above.any():
+        raise CosmicError(
+            f"no track passed the cuts at or above {low:g} MeV/c, count_window's "
+            "low edge: its top is a share of those tracks. Read more files")
+    order = np.argsort(p[above])
+    momenta, summed = p[above][order], np.cumsum(rate_w[above][order])
+    index = np.searchsorted(summed, share * summed[-1])
+    return float(momenta[min(index, momenta.size - 1)])
+
+
+def shape_factor(rate_w, group, in_count, in_p, p_width: float) -> dict:
+    """The shape factor S: the share of the count window's cosmic rate that
+    falls in p_window (a subset of it), per MeV/c of p_window, so the rate in
+    p_window is R(count window) x S. Rate weights make datasets combine as
+    rates; for one dataset the livetime cancels. The error groups copies of
+    one input event, as count_summary does: with r = A/B,
+    var(r) = sum over groups (a_g - r b_g)^2 / B^2."""
+    n_count, n_p = int(np.sum(in_count)), int(np.sum(in_p))
+    if n_p == 0:
+        raise CosmicError(
+            f"no track of the {n_count} in the count window is in p_window: "
+            "the shape factor is unmeasured, not zero. Read more files")
+    a_g, b_g = _grouped_rates(rate_w, group, in_count, in_p)
+    ratio = a_g.sum() / b_g.sum()
+    return {"value": float(ratio / p_width),
+            "rel_err": float(np.sqrt(((a_g - ratio * b_g) ** 2).sum()) / a_g.sum()),
+            "n_tracks_count": n_count, "n_tracks_p": n_p}
+
+
+def _grouped_rates(rate_w, group, in_count, in_p) -> tuple[np.ndarray, np.ndarray]:
+    """The rate in p_window and in the count window per input event (group)."""
+    rate_w, group = np.asarray(rate_w, np.float64), np.asarray(group)
+    size = int(group.max()) + 1
+    return (np.bincount(group[in_p], weights=rate_w[in_p], minlength=size),
+            np.bincount(group[in_count], weights=rate_w[in_count], minlength=size))
+
+
+def shape_closure(rate_w, group, in_count, in_p, p_width: float,
+                  reference: float, reference_rel_err: float) -> dict:
+    """A sample's own shape factor against the one its count is scaled by.
+
+    value: the sample's S (0 when no track is in p_window), rel_err its
+    grouped error (-1 at 0). pull: (sample share - reference share) over the
+    spread the sample's share would have if the reference held (the grouped
+    formula at the reference share, so it is defined at 0 tracks), and the
+    reference's own error in quadrature (left out when it is unknown, -1).
+    The p_window tracks are a subset of the count window's, so this is the
+    conditional test; comparing the direct and the scaled rate as if they
+    were independent would overstate the spread.
+    """
+    a_g, b_g = _grouped_rates(rate_w, group, in_count, in_p)
+    a, b = a_g.sum(), b_g.sum()
+    share, ref = a / b, reference * p_width
+    var = ((a_g - ref * b_g) ** 2).sum() / b ** 2
+    if reference_rel_err >= 0:
+        var += (ref * reference_rel_err) ** 2
+    rel_err = float(np.sqrt(((a_g - share * b_g) ** 2).sum()) / a) if a > 0 else -1.0
+    return {"value": float(share / p_width), "rel_err": rel_err,
+            "pull": float((share - ref) / np.sqrt(var))}
+
+
+# --- the shape fit -------------------------------------------------------------
+
+# The fit: a quadratic in momentum over the count window, and its checks in
+# bins of this width (MeV/c), against a cubic.
+SHAPE_FIT_DEGREE = 2
+SHAPE_FIT_BIN_MEVC = 5.0
+# Fewer input events than this in the count window cannot fix a quadratic.
+SHAPE_FIT_MIN_EVENTS = 3
+
+
+def shape_kernel(count_window: tuple, p_window: tuple, degree: int = SHAPE_FIT_DEGREE):
+    """g(p) such that the mean of g over the count window's tracks is the
+    share in p_window of their density projected onto polynomials of
+    `degree` (Legendre series in x, the momentum mapped onto [-1, 1]): an
+    unbinned polynomial fit that is a weighted count, so it needs no
+    optimizer and its error is exact. With f(x) = sum_k a_k P_k(x) and
+    a_k = (2k + 1)/2 mean(P_k), the share is sum_k a_k I_k, I_k the integral
+    of P_k over p_window, so g = sum_k (2k + 1)/2 I_k P_k."""
+    from numpy.polynomial import legendre
+
+    lo, hi = count_window
+
+    def x_of(p):
+        return 2.0 * (np.asarray(p, np.float64) - lo) / (hi - lo) - 1.0
+
+    xa, xb = x_of(p_window[0]), x_of(p_window[1])
+    coef = []
+    for k in range(degree + 1):
+        anti = legendre.legint(np.eye(degree + 1)[k][:k + 1])
+        coef.append((2 * k + 1) / 2 * (legendre.legval(xb, anti) - legendre.legval(xa, anti)))
+    return lambda p: legendre.legval(x_of(p), coef)
+
+
+def _ratio_pull(a_g: np.ndarray, b_g: np.ndarray) -> float:
+    """A/B over its grouped error (the formula of shape_factor); 0 when A and
+    its spread are 0, -1 when only the spread is 0 (undefined)."""
+    a, b = a_g.sum(), b_g.sum()
+    var = ((a_g - a / b * b_g) ** 2).sum() / b ** 2
+    if var > 0:
+        return float(a / b / np.sqrt(var))
+    return 0.0 if a == 0 else -1.0
+
+
+def _positive_bins(expect: np.ndarray, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The bins of the fit's chi2, each bin of a non-positive expected rate
+    joined to its neighbour (the one below; above for the first), lowest
+    first, while a bin would stay free. With few tracks the quadratic dips
+    below zero over the window's top bin by less than its own error (2 in
+    100 samples of 90 tracks); that is noise, and the fitted rate is good."""
+    expect, seen = list(expect), list(seen)
+    while min(expect) <= 0 and len(expect) > SHAPE_FIT_DEGREE + 2:
+        low = int(np.argmin(expect))
+        into = low - 1 if low > 0 else 1
+        expect[into] += expect[low]
+        seen[into] += seen[low]
+        del expect[low], seen[low]
+    return np.array(expect), np.array(seen)
+
+
+def shape_fit(rate_w, group, p, in_count, count_window: tuple, p_window: tuple) -> dict:
+    """The rate in p_window from the count window's tracks and their own
+    shape: a quadratic fitted to them (shape_kernel), read as its average
+    over p_window. Copies of one input event (one group) share an error
+    group, as in count_summary.
+
+    rate: per s per MeV/c of p_window, the weighted count sum(w g) over the
+    width, with rate_rel_err its grouped error; value: the fitted shape
+    factor (per MeV/c), with rel_err. The checks, for a shape a quadratic
+    does not follow: chi2 and ndf of the fit in SHAPE_FIT_BIN_MEVC bins
+    (Pearson, each bin's variance its expected rate times the sample's
+    effective weight, so empty bins count; a bin the quadratic is negative
+    over joins its neighbour, and chi2 is -1 with ndf 0 when that would
+    leave no bin free; about 1.2-1.6 per degree of freedom for a sample
+    the quadratic describes, as the fit is a projection, a chi2 minimum
+    only for a flat spectrum); cubic_pull, the cubic's share
+    minus the quadratic's over its grouped error; closure_pull, the direct
+    share of p_window minus the fit's over its grouped error (one ratio, so
+    the two shares' correlation is in it). A pull is -1 when undefined."""
+    rate_w = np.asarray(rate_w, np.float64)[in_count]
+    group, p = np.asarray(group)[in_count], np.asarray(p, np.float64)[in_count]
+    n_events = np.unique(group).size
+    if n_events < SHAPE_FIT_MIN_EVENTS:
+        raise CosmicError(
+            f"the shape fit needs tracks from at least {SHAPE_FIT_MIN_EVENTS} input "
+            f"events in count_window, and found {n_events}: read more files, or "
+            "scale by the table's shape factor (shape_method factor)")
+    _, group = np.unique(group, return_inverse=True)
+
+    def per_group(weights):
+        return np.bincount(group, weights=weights)
+
+    p_width = p_window[1] - p_window[0]
+    g2 = shape_kernel(count_window, p_window)(p)
+    a_g, b_g = per_group(rate_w * g2), per_group(rate_w)
+    a, b = a_g.sum(), b_g.sum()
+    if a <= 0:
+        raise CosmicError(
+            f"the fitted shape puts no rate in p_window ({a / b:.3g} of the count "
+            "window's): the quadratic does not describe these tracks; read more "
+            "files, or scale by the table's shape factor (shape_method factor)")
+    share = a / b
+    g3 = shape_kernel(count_window, p_window, SHAPE_FIT_DEGREE + 1)(p)
+    in_p = (p >= p_window[0]) & (p < p_window[1])
+    lo, hi = count_window
+    edges = np.linspace(lo, hi, max(int(round((hi - lo) / SHAPE_FIT_BIN_MEVC)), 4) + 1)
+    expect = np.array([(rate_w * shape_kernel(count_window, (e0, e1))(p)).sum()
+                       for e0, e1 in zip(edges[:-1], edges[1:])])
+    expect, seen = _positive_bins(expect, np.histogram(p, edges, weights=rate_w)[0])
+    w_eff = (b_g ** 2).sum() / b
+    chi2, ndf = -1.0, 0
+    if np.all(expect > 0):
+        chi2 = float(((seen - expect) ** 2 / (expect * w_eff)).sum())
+        ndf = int(expect.size - (SHAPE_FIT_DEGREE + 1))
+    return {"rate": float(a / p_width),
+            "rate_rel_err": float(np.sqrt((a_g ** 2).sum()) / a),
+            "value": float(share / p_width),
+            "rel_err": float(np.sqrt(((a_g - share * b_g) ** 2).sum()) / a),
+            "chi2": chi2, "ndf": ndf,
+            "cubic_pull": _ratio_pull(per_group(rate_w * (g3 - g2)), b_g),
+            "closure_pull": _ratio_pull(per_group(rate_w * (in_p - g2)), b_g)}
+
+
+@dataclass(frozen=True)
+class ShapeFactor:
+    """A measured shape factor, for cut set `cut_set`'s default selection,
+    on the cosmic sample `sample`."""
+    cut_set: str
+    count_window: tuple
+    p_window: tuple
+    value: float           # per MeV/c of p_window
+    rel_err: float
+    sample: str
+    measured: str          # date and the cosmic_shape run that reproduces it
+
+
+# Measured shape factors, oldest first. Add-only: a row holds for its cut
+# set's default selection and for samples like its own (the same field and
+# geometry away from the target); a better measurement is a new row, and the
+# last matching row wins.
+SHAPE_FACTORS: tuple = (
+    # 279 of 888 counted tracks in 100-110; a Mu2eBO nominal point's own
+    # sample gives 0.0322 +- 0.0036.
+    ShapeFactor("run1a_v01", (90.0, 130.0), (100.0, 110.0), value=0.03142,
+                rel_err=0.0496,
+                sample="nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root",
+                measured="2026-12-01, cosmic_shape with its defaults on all 500 files"),
+    # 279 of 938: 90-140 counts 6% more tracks than 90-130 (none are counted
+    # above 140 MeV/c). Not lower than 90: below it, split per-design samples
+    # hold rare unsplit tracks of weight about 1 that make their count noisy.
+    ShapeFactor("run1a_v01", (90.0, 140.0), (100.0, 110.0), value=0.02974,
+                rel_err=0.0502,
+                sample="nts.mu2e.CosmicSignalOnSpill.MDC2025be_best_v1_5.root",
+                measured="2026-12-02, cosmic_shape with count_window 90,140 on all "
+                         "500 files"),
+)
+
+
+def find_shape_factor(cut_set: str, count_window: tuple,
+                      p_window: tuple) -> ShapeFactor | None:
+    """The last row of SHAPE_FACTORS for this cut set and windows, or None."""
+    key = (cut_set, tuple(count_window), tuple(p_window))
+    rows = [r for r in SHAPE_FACTORS if (r.cut_set, r.count_window, r.p_window) == key]
+    return rows[-1] if rows else None
 
 
 def is_path_source(source: str) -> bool:
