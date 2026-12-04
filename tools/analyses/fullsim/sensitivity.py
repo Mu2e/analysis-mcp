@@ -397,7 +397,11 @@ def check_cosmic_source(params: dict) -> None:
     any file is read (the CE files and the stop chain take minutes, the
     cosmic sample most of an hour)."""
     source = params["cosmic_source"].strip()
+    rel_err = params["cosmic_rate_rel_err"]
     if source.lower() == cosmics.COSMIC_RATE:
+        if rel_err < 0 and rel_err != -1:
+            raise cosmics.CosmicError(
+                f"cosmic_rate_rel_err must be -1 (unknown) or >= 0, got {rel_err:g}")
         return
     if params["cosmic_rate_per_s_per_mev"] != COSMIC_RATE_PER_SECOND_PER_MEV:
         raise cosmics.CosmicError(
@@ -405,6 +409,11 @@ def check_cosmic_source(params: dict) -> None:
             f"'rate', but cosmic_source is {source!r}, whose measured rate "
             "would replace it; set cosmic_source to 'rate' to use the rate "
             "given, or leave the rate at its default")
+    if rel_err != -1:
+        raise cosmics.CosmicError(
+            f"cosmic_rate_rel_err is used only with cosmic_source 'rate', but "
+            f"cosmic_source is {source!r}: a measured sample's own error is "
+            "used; leave it at -1")
     shape = params["cosmic_shape"].strip().lower()
     if shape not in (cosmics.SHAPE_FLAT, cosmics.SHAPE_MEASURED):
         raise cosmics.CosmicError(
@@ -504,6 +513,48 @@ def measure_cosmics(params: dict, input_names: list[str], active: list[str],
 COSMIC_METRICS = ("cosmic_livetime_s", "cosmic_n_eff", "cosmic_rate_rel_err",
                   "n_cosmic_datasets", "n_cosmic_files", "n_cosmic_events",
                   "n_cosmic_counted", "n_cosmic_flat_range", "cosmic_upper_limit")
+
+
+def in_scored_window(p, best: dict, width: float) -> np.ndarray:
+    """Which momenta lie in the scored window. scan_signal_box names a window
+    by the centres of its first and last bins (low_mev, high_mev); the window
+    it scores is those bins whole, [low - width/2, high + width/2)."""
+    p = np.asarray(p, dtype=np.float64)
+    return (p >= best["low_mev"] - width / 2) & (p < best["high_mev"] + width / 2)
+
+
+def window_rel_err(n_window: float, n_generated: float, cosmic_background: float,
+                   total_background: float, cosmic_rel_err: float) -> float:
+    """The relative error of S/sqrt(B) in the best window, from the two
+    counts this analysis measures: the signal events in the window
+    (binomial, n_window of n_generated) and the cosmic background (its
+    rate's relative error, a cosmic_background / total_background share of
+    B, halved by the square root). Left out: the DIO error (theory folded
+    with the response measured on the same events, small next to cosmics),
+    the stopped-muons-per-POT error (it scales S and DIO alike), any shape
+    of the cosmic rate inside 100-110 MeV/c (the rate's error is carried
+    unchanged into the window, as the flat model says) and the optimism of
+    choosing the best window. -1 when the cosmic error is
+    unknown (negative), or there is no signal or background to scale."""
+    if cosmic_rel_err < 0 or n_window <= 0 or total_background <= 0:
+        return -1.0
+    signal = (1.0 - n_window / n_generated) / n_window
+    background = 0.5 * cosmic_background / total_background * cosmic_rel_err
+    return float(np.sqrt(signal + background ** 2))
+
+
+def cosmic_rel_err_for_score(params: dict, cosmic: dict | None) -> float:
+    """The cosmic background's relative error in the scored window: the
+    given cosmic_rate_rel_err under 'rate'; the measured sample's
+    100-110 MeV/c rate error with the flat shape, which scales that rate
+    into the window. -1 (unknown) under the 'measured' shape, whose window
+    count is not the 100-110 count, and when the floor's upper limit was
+    scored."""
+    if params["cosmic_source"].strip().lower() == cosmics.COSMIC_RATE:
+        return float(params["cosmic_rate_rel_err"])
+    if cosmic["shape"] == cosmics.SHAPE_MEASURED or cosmic["upper_limit"]:
+        return -1.0
+    return float(cosmic["rate_rel_err"])
 
 
 def cosmic_metrics(cosmic: dict | None) -> dict[str, float]:
@@ -754,7 +805,7 @@ def run(context: RunContext) -> RunOutcome:
             "over the input files' parent mcs files)"
         ), extra=extra)
 
-    in_window = counted & (ev["p"] >= best["low_mev"]) & (ev["p"] <= best["high_mev"])
+    in_window = counted & in_scored_window(ev["p"], best, spectra["signal"].width)
     efficiency_window = best["signal"] / spectra["conversions"]
 
     metrics = {
@@ -791,6 +842,13 @@ def run(context: RunContext) -> RunOutcome:
         **cosmic_metrics(cosmic),
     }
 
+    # the window's error from the signal count and the cosmic error; under
+    # 'rate' the given cosmic error is reported as the measured one would be
+    metrics["sensitivity_rel_err"] = window_rel_err(
+        metrics["n_signal_window"], n_generated, best["cosmic"],
+        best["background"], cosmic_rel_err_for_score(params, cosmic))
+    if cosmic is None:
+        metrics["cosmic_rate_rel_err"] = float(params["cosmic_rate_rel_err"])
     metrics.update({name: NOT_OPTIMIZED for name in OPT_METRICS})
     tuned = None
     if cut_mode == "optimize":
@@ -913,12 +971,16 @@ SPEC = AnalysisSpec(
         "the matching official cosmic mix or the cosmic ntuples named (same "
         "cuts, the livetime the ntuples store, optional event weights, "
         "datasets adding) unless cosmic_source is 'rate'; the best-window "
-        "scan is approx_ce_sensitivity's."
+        "scan is approx_ce_sensitivity's. sensitivity_rel_err is its "
+        "relative error from the window's signal count and the cosmic "
+        "rate's error (-1 when that is unknown); it leaves out the DIO and "
+        "stopped-muon errors, any cosmic shape inside 100-110 MeV/c and the "
+        "best-window optimism."
     ),
     input_kind="root_file",
     combines_files=True,
     metrics=(
-        "sensitivity",
+        "sensitivity", "sensitivity_rel_err",
         "signal_mom_low_mevc", "signal_mom_high_mevc",
         "signal_time_low_ns", "signal_time_high_ns",
         "signal_rate", "dio_background", "cosmic_background", "total_background",
@@ -1064,6 +1126,21 @@ SPEC = AnalysisSpec(
                         "metric of the same name then reports the measured "
                         "rate.",
             default=COSMIC_RATE_PER_SECOND_PER_MEV, minimum=0.0,
+        ),
+        ParamSpec(
+            name="cosmic_rate_rel_err",
+            description="With cosmic_source 'rate': the given rate's relative "
+                        "error, which sensitivity_rel_err carries; the metric "
+                        "of the same name reports it. From cosmic_rate: its "
+                        "rate_rel_err for a plain count or shape_method fit "
+                        "(the whole error); with shape_method factor "
+                        "rate_rel_err leaves out the shape factor's error, "
+                        "which is enough to rank designs that share one "
+                        "factor, and rate_total_rel_err is the one for an "
+                        "absolute error. -1 (the default): unknown, and "
+                        "sensitivity_rel_err is -1. Refused with a measured "
+                        "cosmic sample, whose own error is used.",
+            default=-1.0, minimum=-1.0,
         ),
         ParamSpec(
             name="n_generated",

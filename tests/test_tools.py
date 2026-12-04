@@ -2847,6 +2847,91 @@ def test_stop_materials_names_the_file_in_a_list_that_lacks_the_histogram(tmp_di
 
 # --- fullsim_sensitivity -----------------------------------------------------
 
+def test_window_rel_err():
+    # sqrt((1 - 3000/20000)/3000 + (0.5 * 0.9/1.0 * 0.10)**2)
+    assert math.isclose(fs_sens.window_rel_err(3000, 20000, 0.9, 1.0, 0.10),
+                        0.0480451, rel_tol=1e-5)
+    # no cosmics: the signal term alone
+    assert math.isclose(fs_sens.window_rel_err(3000, 20000, 0.0, 1.0, 0.10),
+                        math.sqrt(0.85 / 3000))
+    # unknown cosmic error, no signal, no background: -1
+    assert fs_sens.window_rel_err(3000, 20000, 0.9, 1.0, -1.0) == -1.0
+    assert fs_sens.window_rel_err(0, 20000, 0.9, 1.0, 0.10) == -1.0
+    assert fs_sens.window_rel_err(3000, 20000, 0.0, 0.0, 0.10) == -1.0
+
+
+def test_cosmic_rel_err_for_score():
+    rate = {"cosmic_source": "rate", "cosmic_rate_rel_err": 0.12}
+    assert fs_sens.cosmic_rel_err_for_score(rate, None) == 0.12
+    assert fs_sens.cosmic_rel_err_for_score(
+        {"cosmic_source": " Rate ", "cosmic_rate_rel_err": -1.0}, None) == -1.0
+    measured = {"cosmic_source": "SomeCosmics", "cosmic_rate_rel_err": -1.0}
+    flat = {"shape": "flat", "rate_rel_err": 0.08, "upper_limit": False}
+    assert fs_sens.cosmic_rel_err_for_score(measured, flat) == 0.08
+    # the 100-110 count's error is not the window's under 'measured'
+    assert fs_sens.cosmic_rel_err_for_score(
+        measured, {**flat, "shape": "measured"}) == -1.0
+    # a scored upper limit has no error to propagate
+    assert fs_sens.cosmic_rel_err_for_score(
+        measured, {**flat, "upper_limit": True}) == -1.0
+
+
+def test_cosmic_rate_rel_err_is_refused_with_measured_cosmics():
+    base = {p.name: p.default for p in fs_sens.SPEC.parameters}
+    fs_sens.check_cosmic_source({**base, "cosmic_source": "rate",
+                                 "cosmic_rate_rel_err": 0.1})
+    for bad, needle in (({"cosmic_source": "SomeCosmics", "cosmic_rate_rel_err": 0.1},
+                         "only with cosmic_source 'rate'"),
+                        ({"cosmic_source": "rate", "cosmic_rate_rel_err": -0.5},
+                         "-1 (unknown) or >= 0")):
+        try:
+            fs_sens.check_cosmic_source({**base, **bad})
+        except Exception as exc:
+            assert needle in str(exc), exc
+        else:
+            raise AssertionError(f"{bad}: no error")
+
+
+def test_fullsim_counts_the_scored_windows_whole_bins():
+    # scan_signal_box names a window by the centres of its first and last
+    # bins; the window scored is those bins whole
+    best = {"low_mev": 103.5, "high_mev": 104.7}
+    p = np.array([103.39, 103.41, 103.5, 103.59, 104.61, 104.79, 104.81])
+    inside = fs_sens.in_scored_window(p, best, 0.2)
+    assert inside.tolist() == [False, True, True, True, True, True, False]
+
+
+def test_fullsim_reports_the_sensitivity_error_with_a_given_rate(tmp_dir):
+    if not CE_MIX_FILE.exists():
+        print("     (skipped: CE mix file not on disk)")
+        return
+    from tools.analyses.fullsim import normalization as norm
+    params = {"n_generated": 20000, "cosmic_source": "rate",
+              "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT}
+    plain = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
+                         output_dir=tmp_dir, parameters=params)
+    given = run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
+                         output_dir=tmp_dir,
+                         parameters={**params, "cosmic_rate_rel_err": 0.1})
+    assert plain.status == "success" and given.status == "success", given.message
+    plain, given = plain.metadata, given.metadata
+    assert plain["sensitivity_rel_err"] == -1.0 and plain["cosmic_rate_rel_err"] == -1.0
+    assert given["cosmic_rate_rel_err"] == 0.1
+    assert math.isclose(given["sensitivity_rel_err"], fs_sens.window_rel_err(
+        given["n_signal_window"], given["n_events_generated"],
+        given["cosmic_background"], given["total_background"], 0.1))
+    # the count behind the error is of the events the scored rate counts
+    assert math.isclose(given["signal_efficiency_window"],
+                        given["n_signal_window"] * given["upstream_eff"]
+                        / given["n_events_generated"])
+    # every other metric unchanged to the last bit
+    for name in fs_sens.SPEC.metrics:
+        if name in ("sensitivity_rel_err", "cosmic_rate_rel_err"):
+            continue
+        a, b = plain[name], given[name]
+        assert a == b or (a != a and b != b), name
+
+
 def _seg(sid, time=900.0, p=(0.0, 85.0, 60.0), t0err=0.5, maxr=500.0, d0=50.0,
          tandip=0.7, rad=230.0):
     """One track segment and its loop-helix parameters. The default momentum
@@ -3536,7 +3621,8 @@ COSMIC_ARGS = (["nts.mu2e.CeMLeadingLogMix1BB.x.root"], [], (), (640.0, 1650.0),
 def _cosmic_params(source, **over):
     return {"cosmic_source": str(source), "cosmic_shape": "flat",
             "cosmic_max_files": 0,
-            "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV, **over}
+            "cosmic_rate_per_s_per_mev": fs_sens.COSMIC_RATE_PER_SECOND_PER_MEV,
+            "cosmic_rate_rel_err": -1.0, **over}
 
 
 def test_fullsim_measure_cosmics_uses_the_ce_cuts_window_and_stored_livetime(tmp_dir):

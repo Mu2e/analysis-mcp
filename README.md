@@ -1337,9 +1337,26 @@ effective number of tracks in 100-110 MeV/c and the rate's relative error),
 `n_cosmic_files`, `n_cosmic_events`, `n_cosmic_counted` (in the
 time window, any momentum), `n_cosmic_flat_range` (in 100-110 MeV/c) and
 `cosmic_upper_limit` (1 when fewer than 2.303 were seen, so the limit was
-scored); all -1 with `rate`. Also
+scored); all -1 with `rate`, except `cosmic_rate_rel_err`, which then
+reports the `cosmic_rate_rel_err` parameter (the given rate's error;
+default -1, unknown; refused with a measured sample). From `cosmic_rate`
+pass `rate_rel_err` for a plain count or `shape_method` `fit`, where it is
+the whole error; with `shape_method` `factor` it leaves out the shape
+factor's error, enough to rank designs that share one factor, and
+`rate_total_rel_err` is the one for an absolute error. `sensitivity_rel_err` is the relative error of
+`sensitivity` from the two counts measured here: the reconstructed CE in
+the window (binomial, `n_signal_window` of `n_events_generated`) and the
+cosmic rate's error, times the cosmic share of B, halved by the square
+root. It leaves out the DIO error, the stopped-muons-per-POT error, any
+shape of the cosmic rate inside 100-110 MeV/c (the rate's error is carried
+unchanged into the window, as the flat model says) and the optimism of
+choosing the best window, and it is -1 when the cosmic error
+is unknown: `rate` without the parameter, the `measured` shape (the
+window's cosmics are not the 100-110 MeV/c count the error belongs to), or
+a scored upper limit. Also
 `signal_efficiency` (overall) and `signal_efficiency_window`,
-`n_signal_window` (reconstructed CE in the window), and the event counts.
+`n_signal_window` (reconstructed CE in the window's bins, the events
+`signal_rate` counts), and the event counts.
 Outputs: `fullsim_sensitivity.log` (with the top windows scanned),
 `cut_flow.csv`, and `figures/`: signal vs background, the measured
 response, and momentum vs time.
@@ -1853,7 +1870,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-388 tests, none of which start a mu2e job. Only one reaches SAM:
+393 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on
