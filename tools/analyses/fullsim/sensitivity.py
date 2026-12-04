@@ -515,6 +515,14 @@ COSMIC_METRICS = ("cosmic_livetime_s", "cosmic_n_eff", "cosmic_rate_rel_err",
                   "n_cosmic_counted", "n_cosmic_flat_range", "cosmic_upper_limit")
 
 
+def in_scored_window(p, best: dict, width: float) -> np.ndarray:
+    """Which momenta lie in the scored window. scan_signal_box names a window
+    by the centres of its first and last bins (low_mev, high_mev); the window
+    it scores is those bins whole, [low - width/2, high + width/2)."""
+    p = np.asarray(p, dtype=np.float64)
+    return (p >= best["low_mev"] - width / 2) & (p < best["high_mev"] + width / 2)
+
+
 def window_rel_err(n_window: float, n_generated: float, cosmic_background: float,
                    total_background: float, cosmic_rel_err: float) -> float:
     """The relative error of S/sqrt(B) in the best window, from the two
@@ -523,8 +531,10 @@ def window_rel_err(n_window: float, n_generated: float, cosmic_background: float
     rate's relative error, a cosmic_background / total_background share of
     B, halved by the square root). Left out: the DIO error (theory folded
     with the response measured on the same events, small next to cosmics),
-    the stopped-muons-per-POT error (it scales S and DIO alike) and the
-    optimism of choosing the best window. -1 when the cosmic error is
+    the stopped-muons-per-POT error (it scales S and DIO alike), any shape
+    of the cosmic rate inside 100-110 MeV/c (the rate's error is carried
+    unchanged into the window, as the flat model says) and the optimism of
+    choosing the best window. -1 when the cosmic error is
     unknown (negative), or there is no signal or background to scale."""
     if cosmic_rel_err < 0 or n_window <= 0 or total_background <= 0:
         return -1.0
@@ -795,7 +805,7 @@ def run(context: RunContext) -> RunOutcome:
             "over the input files' parent mcs files)"
         ), extra=extra)
 
-    in_window = counted & (ev["p"] >= best["low_mev"]) & (ev["p"] <= best["high_mev"])
+    in_window = counted & in_scored_window(ev["p"], best, spectra["signal"].width)
     efficiency_window = best["signal"] / spectra["conversions"]
 
     metrics = {
@@ -964,7 +974,8 @@ SPEC = AnalysisSpec(
         "scan is approx_ce_sensitivity's. sensitivity_rel_err is its "
         "relative error from the window's signal count and the cosmic "
         "rate's error (-1 when that is unknown); it leaves out the DIO and "
-        "stopped-muon errors and the best-window optimism."
+        "stopped-muon errors, any cosmic shape inside 100-110 MeV/c and the "
+        "best-window optimism."
     ),
     input_kind="root_file",
     combines_files=True,
@@ -1119,9 +1130,14 @@ SPEC = AnalysisSpec(
         ParamSpec(
             name="cosmic_rate_rel_err",
             description="With cosmic_source 'rate': the given rate's relative "
-                        "error (cosmic_rate's rate_rel_err), which "
-                        "sensitivity_rel_err carries; the metric of the same "
-                        "name reports it. -1 (the default): unknown, and "
+                        "error, which sensitivity_rel_err carries; the metric "
+                        "of the same name reports it. From cosmic_rate: its "
+                        "rate_rel_err for a plain count or shape_method fit "
+                        "(the whole error); with shape_method factor "
+                        "rate_rel_err leaves out the shape factor's error, "
+                        "which is enough to rank designs that share one "
+                        "factor, and rate_total_rel_err is the one for an "
+                        "absolute error. -1 (the default): unknown, and "
                         "sensitivity_rel_err is -1. Refused with a measured "
                         "cosmic sample, whose own error is used.",
             default=-1.0, minimum=-1.0,

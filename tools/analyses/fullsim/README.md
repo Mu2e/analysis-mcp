@@ -144,12 +144,12 @@ In `output_dir`:
 | metric | meaning |
 |---|---|
 | `sensitivity` | S/sqrt(B) in the best window |
-| `sensitivity_rel_err` | its relative error from the window's CE count (binomial, `n_signal_window` of `n_events_generated`) and the cosmic rate's error times the cosmic share of B, halved by the square root; leaves out the DIO and stopped-muon errors and the best-window optimism. -1 when the cosmic error is unknown: `rate` without `cosmic_rate_rel_err`, the `measured` shape, or a scored upper limit |
+| `sensitivity_rel_err` | its relative error from the window's CE count (binomial, `n_signal_window` of `n_events_generated`) and the cosmic rate's error times the cosmic share of B, halved by the square root; leaves out the DIO and stopped-muon errors, any cosmic shape inside 100-110 MeV/c and the best-window optimism. -1 when the cosmic error is unknown: `rate` without `cosmic_rate_rel_err`, the `measured` shape, or a scored upper limit |
 | `signal_mom_low_mevc`, `signal_mom_high_mevc` | the momentum window (bin centres, as `approx_ce_sensitivity`) |
 | `signal_time_low_ns`, `signal_time_high_ns` | the time window |
 | `signal_rate`, `dio_background`, `cosmic_background`, `total_background` | S and B in the window, for `npot` |
 | `signal_efficiency`, `signal_efficiency_window` | CE passing cuts and time window per CE generated, overall and in the momentum window |
-| `n_signal_window` | reconstructed CE in the window |
+| `n_signal_window` | reconstructed CE in the window's bins, the events `signal_rate` counts |
 | `n_events`, `n_events_processed`, `n_events_selected`, `n_events_counted` | events read, processed by the ntuple job, with a selected track, and counted as signal |
 | `n_events_generated`, `acceptance` | events generated for the inputs, and the fraction of them that reached the ntuple |
 | `n_files`, `npot`, `upstream_eff`, `cosmic_rate_per_s_per_mev`, `stopped_muons_per_pot`, `rmue` | the inputs behind the numbers (`cosmic_rate_per_s_per_mev` is the measured one unless `cosmic_source` is `rate`) |

@@ -2892,6 +2892,15 @@ def test_cosmic_rate_rel_err_is_refused_with_measured_cosmics():
             raise AssertionError(f"{bad}: no error")
 
 
+def test_fullsim_counts_the_scored_windows_whole_bins():
+    # scan_signal_box names a window by the centres of its first and last
+    # bins; the window scored is those bins whole
+    best = {"low_mev": 103.5, "high_mev": 104.7}
+    p = np.array([103.39, 103.41, 103.5, 103.59, 104.61, 104.79, 104.81])
+    inside = fs_sens.in_scored_window(p, best, 0.2)
+    assert inside.tolist() == [False, True, True, True, True, True, False]
+
+
 def test_fullsim_reports_the_sensitivity_error_with_a_given_rate(tmp_dir):
     if not CE_MIX_FILE.exists():
         print("     (skipped: CE mix file not on disk)")
@@ -2911,6 +2920,10 @@ def test_fullsim_reports_the_sensitivity_error_with_a_given_rate(tmp_dir):
     assert math.isclose(given["sensitivity_rel_err"], fs_sens.window_rel_err(
         given["n_signal_window"], given["n_events_generated"],
         given["cosmic_background"], given["total_background"], 0.1))
+    # the count behind the error is of the events the scored rate counts
+    assert math.isclose(given["signal_efficiency_window"],
+                        given["n_signal_window"] * given["upstream_eff"]
+                        / given["n_events_generated"])
     # every other metric unchanged to the last bit
     for name in fs_sens.SPEC.metrics:
         if name in ("sensitivity_rel_err", "cosmic_rate_rel_err"):
