@@ -7396,6 +7396,60 @@ def test_cosmic_rate_refuses_bad_parameters_and_no_track(tmp_dir):
     assert none.error and "unmeasured" in none.error, none.error
 
 
+def test_cosmic_rate_adds_a_rate_measured_elsewhere(tmp_dir):
+    """A target-region skim's points add the main stream's outside part,
+    measured once at the nominal: the total rate is the sum, rate_rel_err
+    the sample's own error over the total (what differs between points that
+    share the added part), rate_total_rel_err both errors."""
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(p) for p in (95.0, 101.0, 104.0, 107.0, 120.0)])}
+    own = _cosmic_rate_run(tmp_dir, files, {})
+    assert own.error is None, own.error
+    r, e = own.metrics["cosmic_rate_per_s_per_mev"], own.metrics["rate_rel_err"]
+    # without an added rate, nothing changes
+    assert np.isclose(r, 3 / 2.5 / 10.0) and own.metrics["rate_total_rel_err"] == e
+    assert own.metrics["added_share"] == 0.0
+    out = _cosmic_rate_run(tmp_dir, files, {"added_rate_per_s_per_mev": 0.5 * r,
+                                            "added_rate_rel_err": 0.2})
+    assert out.error is None, out.error
+    m = out.metrics
+    assert np.isclose(m["cosmic_rate_per_s_per_mev"], 1.5 * r)
+    assert np.isclose(m["rate_rel_err"], e / 1.5)
+    assert np.isclose(m["rate_total_rel_err"], math.hypot(e, 0.5 * 0.2) / 1.5)
+    assert np.isclose(m["added_share"], 1 / 3)
+    # the sample's own numbers stay its own
+    assert m["n_tracks"] == own.metrics["n_tracks"] == 3
+    assert out.extra["datasets"] == own.extra["datasets"]
+    assert "added" in ANALYSES["cosmic_rate"].summarize(m)
+    # under shape_method factor the sample's total error carries S's error,
+    # and an unknown one stays unknown
+    factor = {"count_window": "90,130", "shape_method": "factor", "shape_factor": 0.03,
+              "shape_factor_rel_err": 0.1}
+    own_f = _cosmic_rate_run(tmp_dir, files, factor)
+    rf, tf = own_f.metrics["cosmic_rate_per_s_per_mev"], own_f.metrics["rate_total_rel_err"]
+    add_f = _cosmic_rate_run(tmp_dir, files, factor | {"added_rate_per_s_per_mev": rf,
+                                                        "added_rate_rel_err": 0.2})
+    assert np.isclose(add_f.metrics["rate_rel_err"], own_f.metrics["rate_rel_err"] / 2)
+    assert np.isclose(add_f.metrics["rate_total_rel_err"], math.hypot(tf, 0.2) / 2)
+    unknown = _cosmic_rate_run(tmp_dir, files, factor | {"shape_factor_rel_err": -1.0,
+                                                          "added_rate_per_s_per_mev": rf,
+                                                          "added_rate_rel_err": 0.2})
+    assert unknown.metrics["rate_total_rel_err"] == -1.0
+
+
+def test_cosmic_rate_refuses_an_added_rate_without_its_error(tmp_dir):
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 2.5, [_cosmic_at(104.0)])}
+    cases = (({"added_rate_per_s_per_mev": -1e-6, "added_rate_rel_err": 0.2},
+              "added_rate_per_s_per_mev"),
+             ({"added_rate_per_s_per_mev": 1e-6}, "added_rate_rel_err"),
+             ({"added_rate_per_s_per_mev": 1e-6, "added_rate_rel_err": -0.5}, "added_rate_rel_err"),
+             ({"added_rate_rel_err": 0.2}, "added_rate_per_s_per_mev"))
+    for params, needle in cases:
+        out = _cosmic_rate_run(tmp_dir, files, params)
+        assert out.error and needle in out.error, (params, out.error)
+
+
 def test_cosmic_shape_factor_counts_and_groups():
     from tools.analyses.fullsim import cosmics
     p = np.array([90.0, 104.0, 120.0, 129.9, 130.0, 89.9])

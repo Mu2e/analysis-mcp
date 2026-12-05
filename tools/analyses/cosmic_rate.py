@@ -41,7 +41,7 @@ METRICS = (
     "max_weight_share", "livetime_s", "n_subruns", "n_datasets", "n_files",
     "n_events", "shape_factor", "shape_factor_rel_err", "rate_total_rel_err",
     "shape_factor_sample", "shape_factor_sample_rel_err", "shape_closure_pull",
-    "shape_fit_chi2", "shape_fit_ndf", "shape_fit_cubic_pull",
+    "shape_fit_chi2", "shape_fit_ndf", "shape_fit_cubic_pull", "added_share",
 )
 
 # How a count in count_window is carried to p_window: the sample's own
@@ -61,6 +61,8 @@ def run(context: RunContext) -> RunOutcome:
                 f"p_window {params['p_window']!r} must be finite: the rate is "
                 "per MeV/c of it")
         extra.update(sel, p_window=[p_lo, p_hi])
+        added, added_rel_err = check_added_rate(params["added_rate_per_s_per_mev"],
+                                                params["added_rate_rel_err"])
         # tracks are counted in p_window, or in count_window and carried to
         # p_window by the sample's fitted shape or by S
         method = params["shape_method"].strip()
@@ -152,6 +154,15 @@ def run(context: RunContext) -> RunOutcome:
             shape["value"], -1.0 if fit else shape["rel_err"])
         if fit:   # one ratio: the fit and the direct share share their tracks
             closure["pull"] = fit["closure_pull"]
+    rate = per_mev(summary["sum_w"])
+    added_share = 0.0
+    if added > 0:   # a part of the flux measured elsewhere, the same for every point
+        total = rate + added
+        added_share = added / total
+        rate_rel_err = rate_rel_err * rate / total if rate_rel_err >= 0 else -1.0
+        total_rel_err = (math.hypot(total_rel_err * rate, added_rel_err * added) / total
+                         if total_rel_err >= 0 else -1.0)
+        rate = total
     datasets = sample["datasets"]
     extra["datasets"] = {}
     for index, (name, ds) in enumerate(datasets.items()):
@@ -162,7 +173,7 @@ def run(context: RunContext) -> RunOutcome:
             "n_tracks": int(mine.sum()),
             "rate_per_s_per_mev": per_mev(float(sample["rate_w"][mine].sum()))}
     metrics = {
-        "cosmic_rate_per_s_per_mev": per_mev(summary["sum_w"]),
+        "cosmic_rate_per_s_per_mev": rate,
         "rate_rel_err": rate_rel_err,
         "n_tracks": float(summary["n_tracks"]),
         "sum_w": float(sample["w"][inside].sum()),
@@ -182,8 +193,29 @@ def run(context: RunContext) -> RunOutcome:
         "shape_fit_chi2": fit["chi2"] if fit else -1.0,
         "shape_fit_ndf": float(fit["ndf"]) if fit else -1.0,
         "shape_fit_cubic_pull": fit["cubic_pull"] if fit else -1.0,
+        "added_share": added_share,
     }
     return RunOutcome(metrics=metrics, extra=extra)
+
+
+def check_added_rate(added: float, rel_err: float) -> tuple[float, float]:
+    """added_rate_per_s_per_mev and its relative error: a rate of 0 (none)
+    with the error -1, or a positive finite rate with an error of 0 or
+    more. Returns them."""
+    if not (math.isfinite(added) and added >= 0):
+        raise cosmics.CosmicError(
+            f"added_rate_per_s_per_mev {added:g} must be 0 (none) or a positive "
+            "finite rate per s per MeV/c")
+    if added == 0 and rel_err != -1:
+        raise cosmics.CosmicError(
+            f"added_rate_rel_err {rel_err:g} is the error of an added rate: set "
+            "added_rate_per_s_per_mev too")
+    if added > 0 and not (math.isfinite(rel_err) and rel_err >= 0):
+        raise cosmics.CosmicError(
+            f"added_rate_rel_err {rel_err:g}: an added rate needs its relative "
+            "error (0 or more), or the total's error would look complete "
+            "without it")
+    return float(added), float(rel_err)
 
 
 def parse_share_window(text: str, p_low: float) -> tuple[float, float]:
@@ -254,6 +286,10 @@ def summarize(metrics: dict[str, float]) -> str:
            if metrics["shape_fit_ndf"] >= 0 else
            f", scaled by the shape factor {metrics['shape_factor']:.4g} per MeV/c."
            if metrics["shape_factor"] > 0 else ".")
+        + (f" A rate measured elsewhere is added: {metrics['added_share']:.3g} of "
+           f"the total; rate_rel_err is the sample's own error over the total, "
+           f"rate_total_rel_err {metrics['rate_total_rel_err']:.2g} adds the added "
+           "part's." if metrics["added_share"] > 0 else "")
     )
 
 
@@ -345,6 +381,30 @@ SPEC = AnalysisSpec(
                         "table's does. -1 (the default): unknown, and "
                         "rate_total_rel_err is -1.",
             default=-1.0, minimum=-1.0,
+        ),
+        ParamSpec(
+            name="added_rate_per_s_per_mev",
+            description="A rate per s per MeV/c in p_window, measured "
+                        "elsewhere on another part of the same cosmic flux, "
+                        "added to the sample's: for points that simulate only "
+                        "the events reaching a target region (a stage-1 skim "
+                        "with CosmicTargetRegionFilter), the main stream's "
+                        "outside part, measured once at the nominal with "
+                        "this analysis and the same settings. "
+                        "cosmic_rate_per_s_per_mev is then the sum, "
+                        "rate_rel_err the sample's own error over the total "
+                        "(the part that differs between points sharing the "
+                        "added rate, which a comparison of points needs), "
+                        "rate_total_rel_err both errors, and added_share the "
+                        "added part's share. 0 (the default): none.",
+            default=0.0,
+        ),
+        ParamSpec(
+            name="added_rate_rel_err",
+            description="The relative error of added_rate_per_s_per_mev "
+                        "(its rate_rel_err where it was measured), required "
+                        "with an added rate. -1 (the default): no added rate.",
+            default=-1.0,
         ),
     ),
     input_hint=(

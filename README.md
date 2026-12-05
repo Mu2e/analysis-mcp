@@ -1342,8 +1342,9 @@ reports the `cosmic_rate_rel_err` parameter (the given rate's error;
 default -1, unknown; refused with a measured sample). From `cosmic_rate`
 pass `rate_rel_err` for a plain count or `shape_method` `fit`, where it is
 the whole error; with `shape_method` `factor` it leaves out the shape
-factor's error, enough to rank designs that share one factor, and
-`rate_total_rel_err` is the one for an absolute error. `sensitivity_rel_err` is the relative error of
+factor's error, and with an added rate the added part's, enough to rank
+designs that share them, and `rate_total_rel_err` is the one for an
+absolute error. `sensitivity_rel_err` is the relative error of
 `sensitivity` from the two counts measured here: the reconstructed CE in
 the window (binomial, `n_signal_window` of `n_events_generated`) and the
 cosmic rate's error, times the cosmic share of B, halved by the square
@@ -1456,6 +1457,21 @@ One sample sees only a large shift (about 25% at 2 sigma for 180 tracks):
 combine the pulls over many samples.
 
 Without `count_window` the shape outputs are -1.
+
+`added_rate_per_s_per_mev` adds a rate measured elsewhere on another part of
+the same cosmic flux, with its relative error `added_rate_rel_err` (required
+with it). It is for points that simulate only the events that can reach a
+target region: a stage-1 skim with `CosmicTargetRegionFilter`
+(Mu2e/Offline#2226, Production `S1TargetRegionSkim.fcl`) keeps those, and
+the main stream's outside part, which a target design cannot change, is
+measured once at the nominal with this analysis and the same settings, then
+added to every point. `cosmic_rate_per_s_per_mev` is the sum;
+`rate_rel_err` is the sample's own error over the total, the part that
+differs between points sharing the added rate; `rate_total_rel_err`
+includes the added part's error, for an absolute rate; `added_share` is the
+added part's share of the total (0 without one). The count window and the
+fit act on the sample's own tracks; the fit is a weighted count, so the two
+parts add. Each dataset's rate in the extra stays the sample's own.
 
 ## cosmic_shape
 
@@ -1870,7 +1886,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-393 tests, none of which start a mu2e job. Only one reaches SAM:
+395 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

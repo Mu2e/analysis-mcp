@@ -1135,9 +1135,10 @@ SPEC = AnalysisSpec(
                         "rate_rel_err for a plain count or shape_method fit "
                         "(the whole error); with shape_method factor "
                         "rate_rel_err leaves out the shape factor's error, "
-                        "which is enough to rank designs that share one "
-                        "factor, and rate_total_rel_err is the one for an "
-                        "absolute error. -1 (the default): unknown, and "
+                        "and with an added rate the added part's, which is "
+                        "enough to rank designs that share them, and "
+                        "rate_total_rel_err is the one for an absolute "
+                        "error. -1 (the default): unknown, and "
                         "sensitivity_rel_err is -1. Refused with a measured "
                         "cosmic sample, whose own error is used.",
             default=-1.0, minimum=-1.0,
