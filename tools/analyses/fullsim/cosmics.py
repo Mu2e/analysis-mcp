@@ -146,6 +146,9 @@ def read_livetime(paths: list[Path]) -> dict:
 # Production's cosmic jobs run with (JobConfig/cosmic/prolog.fcl). A file
 # that stores this weight is a split sample and is counted with it: counted
 # 1 per event it would overstate the rate (by ~100 for the cosmic streams).
+# The stripped copy (event % stride == 0) weighs 1 minus its families'
+# weights (Mu2e/Offline#2154): 0 or negative when they add up to 1 or more.
+# Such a copy is kept and summed, so each input event still counts 1.
 SPLIT_WEIGHT = "FamilySplit"
 FAMILY_STRIDE = 4000
 # What load_sample keeps of each file's selected events.
@@ -181,12 +184,12 @@ def load_sample(groups: dict[str, list[Path]], reduce) -> dict:
                 n_all += int(sel["n_events"])
             else:
                 w = split.astype(np.float64)[sel["row"]]
-                bad = ~np.isfinite(w) | (w <= 0)
+                bad = ~np.isfinite(w)
                 if bad.any():
                     raise CosmicError(
                         f"{path.name}: {int(bad.sum())} of {len(w)} selected "
                         f"events have a {SPLIT_WEIGHT} weight that is not a "
-                        f"finite positive number (e.g. {w[bad][0]!r})")
+                        f"finite number (e.g. {w[bad][0]!r})")
                 family = part["event"].astype(np.int64) // FAMILY_STRIDE
                 sum_all_w += float(split.sum())
                 n_all += len(split)
@@ -216,13 +219,15 @@ def load_sample(groups: dict[str, list[Path]], reduce) -> dict:
 def count_summary(rate_w: np.ndarray, group: np.ndarray, inside: np.ndarray) -> dict:
     """The weighted count of the events `inside` and its error: copies of one
     input event (one group) are correlated, so their weights add before
-    squaring. n_eff, the effective number of tracks, is 1 / rate_rel_err**2."""
+    squaring. n_eff, the effective number of tracks, is 1 / rate_rel_err**2.
+    A count that is not positive (no track, or negative split weights that
+    outweigh the few tracks beside them) is unmeasured: error -1, n_eff 0."""
     w, g = np.asarray(rate_w)[inside], np.asarray(group)[inside]
-    if w.size == 0:
-        return {"sum_w": 0.0, "rate_rel_err": -1.0, "n_eff": 0.0,
-                "n_tracks": 0, "max_weight_share": 0.0}
-    per_group = np.bincount(g, weights=w)
     sum_w = float(w.sum())
+    if sum_w <= 0:
+        return {"sum_w": sum_w, "rate_rel_err": -1.0, "n_eff": 0.0,
+                "n_tracks": int(w.size), "max_weight_share": 0.0}
+    per_group = np.bincount(g, weights=w)
     squares = float((per_group ** 2).sum())
     return {"sum_w": sum_w, "rate_rel_err": float(np.sqrt(squares) / sum_w),
             "n_eff": sum_w ** 2 / squares, "n_tracks": int(w.size),
@@ -267,8 +272,10 @@ def window_top(rate_w, p, counts, low: float, share: float) -> float:
             "low edge: its top is a share of those tracks. Read more files")
     order = np.argsort(p[above])
     momenta, summed = p[above][order], np.cumsum(rate_w[above][order])
-    index = np.searchsorted(summed, share * summed[-1])
-    return float(momenta[min(index, momenta.size - 1)])
+    # not searchsorted: a negative weight (a stripped split event) makes the
+    # running sum dip, so it need not be sorted
+    reached = summed >= share * summed[-1]
+    return float(momenta[int(np.argmax(reached)) if reached.any() else -1])
 
 
 def shape_factor(rate_w, group, in_count, in_p, p_width: float) -> dict:

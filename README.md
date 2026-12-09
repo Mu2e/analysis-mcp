@@ -1302,8 +1302,10 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
    - **Weights**: an event's weight is the `FamilySplit` weight where its
      file stores one (a FamilySplitSource split sample, whose copies of one
      input event, event // 4000, count once in the error), else 1. The file
-     decides; there is no setting. A stored weight that is not a positive
-     number is refused. With `cosmic_max_files`, a SAM definition holding
+     decides; there is no setting. A stripped copy's weight is 0 or negative
+     when its families' weights add up to 1 or more (Mu2e/Offline#2154); it
+     is kept and summed. A stored weight that is not a finite number is
+     refused. With `cosmic_max_files`, a SAM definition holding
      several datasets is capped per dataset.
    Each counted event stands for its weight x (on-spill time NPOT implies)
    / (its dataset's livetime). `cosmic_max_files` reads only the first
