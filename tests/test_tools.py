@@ -7276,10 +7276,29 @@ def test_cosmic_sample_unweighted_counts_one_per_event(tmp_dir):
 
 
 def test_cosmic_sample_refuses_a_bad_weight(tmp_dir):
-    for bad in (0.0, -0.5, float("nan")):
+    for bad in (float("nan"), float("inf"), -float("inf")):
         sel = {STREAM_A: _sel([(0, 1)], [bad]), STREAM_B: _sel([(0, 1)], [0.1])}
         expect_cosmic_error(lambda: _two_dataset_sample(tmp_dir, sel),
-                            STREAM_A, "finite positive")
+                            STREAM_A, "not a finite number")
+
+
+def test_cosmic_sample_keeps_zero_and_negative_split_weights(tmp_dir):
+    """FamilySplitSource gives the stripped event (event % 4000 == 0) 1 minus
+    its families' weights: 0 or negative when they add up to 1 or more. Such
+    an event is kept and summed, so an input event still counts 1."""
+    from tools.analyses.fullsim import cosmics
+    # input event 1: stripped -0.5, families 0.75 + 0.75; input event 2:
+    # stripped 0, one family 1.0
+    sel = {STREAM_A: _sel([(0, 4000), (0, 4001), (0, 4002), (0, 8000), (0, 8001)],
+                          [-0.5, 0.75, 0.75, 0.0, 1.0]),
+           STREAM_B: _sel([(0, 1)], [0.1])}
+    s = _two_dataset_sample(tmp_dir, sel)
+    assert np.allclose(s["w"], [-0.5, 0.75, 0.75, 0.0, 1.0, 0.1])
+    assert len(set(s["group"][:3].tolist())) == 1 and s["group"][3] == s["group"][4]
+    c = cosmics.count_summary(s["w"][:5], s["group"][:5], np.ones(5, bool))
+    assert np.isclose(c["sum_w"], 2.0)
+    # the error groups the copies: two input events of weight 1 each
+    assert np.isclose(c["rate_rel_err"], np.sqrt(2.0) / 2.0)
 
 
 def test_cosmic_split_and_unsplit_datasets_add(tmp_dir):
@@ -7344,6 +7363,29 @@ def _split_cosmic(weight, **other_weights):
     """A cosmic event of a split sample, with its FamilySplit weight."""
     return {"tracks": [_track(sims=COSMIC_SIMS)],
             "wt": {**other_weights, "FamilySplit": weight}}
+
+
+def test_cosmic_count_that_is_not_positive_is_unmeasured():
+    """Negative split weights can leave a count at or below zero when few
+    tracks pass: no rate, and no error or share divided by it."""
+    from tools.analyses.fullsim import cosmics
+    every = np.ones(2, bool)
+    for weights, total in (([-0.5, 0.25], -0.25), ([-0.5, 0.5], 0.0)):
+        c = cosmics.count_summary(np.array(weights), np.array([7, 7]), every)
+        assert np.isclose(c["sum_w"], total) and c["n_tracks"] == 2
+        assert c["rate_rel_err"] == -1.0 and c["n_eff"] == 0.0
+        assert c["max_weight_share"] == 0.0
+
+
+def test_cosmic_rate_refuses_a_count_that_is_not_positive(tmp_dir):
+    """One selected track, a stripped copy of weight -0.5: the rate is
+    unmeasured, not negative. With or without a shape fit."""
+    name = "nts.me.CosSplit.c.001430_00000000.root"
+    for params in ({}, {"count_window": "90,130", "shape_method": "factor",
+                        "shape_factor": 0.03}):
+        out = _cosmic_rate_run(tmp_dir, {name: ([0], 100.0, [_split_cosmic(-0.5)])}, params)
+        assert out.error and "not positive" in out.error, (params, out.error)
+        assert "-0.005" in out.error and "Read more files" in out.error, out.error
 
 
 def test_cosmic_rate_counts_cosmics_like_the_score(tmp_dir):
@@ -7795,6 +7837,11 @@ def test_cosmic_window_top_is_the_share_of_the_rate_above_its_low_edge():
     assert cosmics.window_top(heavy, p, all_counted, 90.0, 0.8) == 118.0
     # only counted tracks: without the one at 137, 80% of 8 is reached at 118
     assert cosmics.window_top(ones, p, p < 130.0, 90.0, 0.8) == 118.0
+    # a negative weight (a stripped event) makes the running sum dip: the top
+    # is still the first momentum at which it reaches the share
+    q = np.array([91.0, 95.0, 99.0, 104.0, 108.0])
+    dip = np.array([1.0, 1.0, -1.5, 1.0, 1.0])     # running sum 1, 2, 0.5, 1.5, 2.5
+    assert cosmics.window_top(dip, q, np.ones(5, bool), 90.0, 0.5) == 95.0
     try:
         cosmics.window_top(ones, p, all_counted, 140.0, 0.8)
         raise AssertionError("no track above the low edge must be refused")

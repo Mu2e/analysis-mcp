@@ -124,6 +124,13 @@ def run(context: RunContext) -> RunOutcome:
                 f"and {time_window[0]:g}-{time_window[1]:g} ns: the rate is "
                 "unmeasured, not zero. Read more files, or count in a wider "
                 "count_window to see whether any track is near.")
+        if summary["sum_w"] <= 0:
+            raise cosmics.CosmicError(
+                f"the {summary['n_tracks']} track(s) that passed the cuts in "
+                f"{window[0]:g}-{window[1]:g} MeV/c add up to a rate that is not "
+                f"positive ({summary['sum_w']:g} per s): a split sample's stripped "
+                "copies can weigh negative, and too few other tracks are beside "
+                "them. The rate is unmeasured, not zero or negative. Read more files.")
         fit = None
         if method == SHAPE_FIT:
             fit = cosmics.shape_fit(sample["rate_w"], sample["group"], ev["p"], inside,
