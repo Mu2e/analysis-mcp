@@ -2494,6 +2494,49 @@ def test_resolution_sigma68_is_the_gaussian_sigma_and_ignores_the_tail():
     assert t["x_rms"] > 2.0 and abs(t["x_sigma68"] - 0.2) < 0.01
 
 
+def test_resolution_tail_fraction_and_bins():
+    res = np.array([0.1, -0.2, 1.5, -2.0, 0.3, 0.0, 0.5, 0.9])
+    nact = np.array([12, 16, 22, 27, 33, 45, 17, 41.0])
+    p = np.array([85, 92, 96, 99, 101, 104, 91, 120.0])
+    metrics = nres.resolution_metrics(
+        {"n_events": 8, "n_events_selected": 8, "n_tracks_selected": 8}, res,
+        np.ones(8), tail_mev=1.0)
+    assert tuple(metrics) == nres.METRICS
+    assert metrics["tail_fraction"] == 2 / 8
+    assert metrics["tail_fraction_err"] > 0
+    wide = nres.resolution_metrics({"n_events": 8, "n_events_selected": 8,
+                                    "n_tracks_selected": 8}, res, np.ones(8), 1.8)
+    assert wide["tail_fraction"] == 1 / 8
+    assert nres.parse_bins("nactive, p_true") == ["nactive", "p_true"]
+    assert nres.parse_bins("") == []
+    for bad in ("nhits", "nactive p"):
+        try:
+            nres.parse_bins(bad)
+        except nres.ResolutionError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    for bad in ("", "5, 3", "a"):
+        try:
+            nres.parse_edges(bad)
+        except nres.ResolutionError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    bins = nres.binned_stats({"nactive": nact, "p_true": p}, res,
+                             ["nactive", "p_true"], 1.0, "90, 95, 100")
+    assert list(bins["nactive"]) == ["<15", "15-19", "20-24", "25-29", "30-39", ">=40"]
+    assert [b["n"] for b in bins["nactive"].values()] == [1, 2, 1, 1, 1, 2]
+    assert bins["nactive"]["25-29"]["tail_fraction"] == 1 / 1
+    assert list(bins["p_true"]) == ["<90", "90-95", "95-100", ">=100"]
+    assert [b["n"] for b in bins["p_true"].values()] == [1, 2, 2, 3]
+    assert bins["p_true"]["<90"]["sigma68"] is not None
+    empty = nres.binned_stats({"nactive": np.array([20.0]), "p_true": p[:1]},
+                              res[:1], ["nactive"], 1.0, "")
+    assert empty["nactive"]["<15"] == {"n": 0, "sigma68": None, "median": None,
+                                       "tail_fraction": None, "tail_fraction_err": None}
+
+
 def test_resolution_writes_histograms_and_refuses_bad_binning(tmp_dir):
     import uproot
     params = {name: p.default for name, p in
@@ -2548,6 +2591,14 @@ def test_resolution_on_a_real_file(tmp_dir):
     assert meta["n_tracks_with_truth"] <= meta["n_tracks_selected"]
     assert 0.1 < meta["resolution_sigma68"] < 0.5 and abs(meta["resolution_median"]) < 0.1
     assert 0.0 < meta["energy_loss_median"] < meta["energy_loss_mean"]  # a long tail
+    assert 0.0 < meta["tail_fraction"] < 0.5 and meta["tail_fraction_err"] > 0
+    binned = run_analysis(analysis="momentum_resolution_ntuple",
+                          data_file=str(NTUPLE_FILE), output_dir=tmp_dir,
+                          parameters={"bins": "nactive, p_true"})
+    assert binned.status == "success", binned.message
+    for variable in ("nactive", "p_true"):
+        counts = [b["n"] for b in binned.metadata["bins"][variable].values()]
+        assert sum(counts) == meta["n_tracks_with_truth"], (variable, counts)
     assert all(Path(f).exists() for f in result.files) and len(result.files) == 3
     ce = run_analysis(analysis="momentum_resolution_ntuple",
                       data_file=str(NTUPLE_FILE), output_dir=tmp_dir,

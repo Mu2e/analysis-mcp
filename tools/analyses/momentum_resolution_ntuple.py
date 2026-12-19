@@ -18,7 +18,14 @@ mc_p_start - mc_p_front, both at the downstream-going TT_Front crossing (the
 earliest true one with pz > 0, as the true steps are not stored in time
 order). Both distributions have long tails, so besides the mean and rms the
 metrics give the median and sigma68, half the width of the central 68% (the
-Gaussian sigma for a Gaussian, without a fit).
+Gaussian sigma for a Gaussian, without a fit), and `tail_fraction`, the share
+of tracks with |resolution| > `tail_mev`, with its binomial error.
+
+With `bins`, the same figures (n, sigma68, median, tail_fraction and its
+error) are also given per bin of the track's active hits (`nactive`: <15,
+15-19, 20-24, 25-29, 30-39, >=40, as TrkCondTuning's resolution tables) and/or
+of its true momentum at TT_Front (`p_true`, edges `p_true_edges`), in
+metadata.bins.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import numpy as np
 from ..selection import SelectionError, apply_selection
 from ..spec import AnalysisSpec, ParamSpec, RunContext, RunOutcome
 from ..spectrum import Spectrum
+from .trigger import binomial
 from .trigger_efficiency_ntuple import (DEFAULT_SELECTION, MC_LEAVES,
                                         MC_VARIABLES, TRACK_VARIABLES,
                                         NtupleError, open_tree,
@@ -43,6 +51,11 @@ RESPONSE_VARIABLES: dict[str, str] = {
 
 # The central fraction sigma68 spans: +-1 sigma of a Gaussian.
 CENTRAL_FRACTION = 0.6827
+
+
+# Bins of the active-hit count, [low, high) with None open: TrkCondTuning's.
+NACTIVE_BINS = [(None, 15), (15, 20), (20, 25), (25, 30), (30, 40), (40, None)]
+BIN_VARIABLES = ("nactive", "p_true")
 
 
 class ResolutionError(ValueError):
@@ -96,20 +109,85 @@ METRICS = ("n_events", "n_events_selected", "n_tracks_selected",
            "resolution_mean", "resolution_rms", "resolution_median",
            "resolution_sigma68",
            "energy_loss_mean", "energy_loss_rms", "energy_loss_median",
-           "energy_loss_sigma68", "energy_loss_p90")
+           "energy_loss_sigma68", "energy_loss_p90",
+           "tail_fraction", "tail_fraction_err")
 
 UNITS = {name: "MeV/c" for name in METRICS
          if name.startswith(("resolution_", "energy_loss_"))}
 
 
+def bin_label(low, high, integer: bool = False) -> str:
+    """'<15', '15-19', '>=40' for the bin [low, high); `integer` bins list
+    their last value (15-19), others their upper edge (95-100)."""
+    if low is None:
+        return f"<{high:g}"
+    if high is None:
+        return f">={low:g}"
+    return f"{low:g}-{high - 1:g}" if integer else f"{low:g}-{high:g}"
+
+
+def parse_edges(text: str) -> list[tuple[float | None, float | None]]:
+    """'80, 95, 100' -> [(None, 80), (80, 95), (95, 100), (100, None)]."""
+    try:
+        edges = [float(x) for x in text.replace(",", " ").split()]
+    except ValueError:
+        raise ResolutionError(f"p_true_edges '{text}' is not a list of numbers") from None
+    if not edges or any(b <= a for a, b in zip(edges, edges[1:])):
+        raise ResolutionError(f"p_true_edges '{text}' must be one or more "
+                              "increasing numbers")
+    return [(None, edges[0]), *zip(edges, edges[1:]), (edges[-1], None)]
+
+
+def parse_bins(text: str) -> list[str]:
+    names = [n for n in text.replace(",", " ").split() if n]
+    for name in names:
+        if name not in BIN_VARIABLES:
+            raise ResolutionError(f"bins '{name}' must be from "
+                                  f"{', '.join(BIN_VARIABLES)}")
+    return list(dict.fromkeys(names))
+
+
+def tail_stats(resolution: np.ndarray, tail_mev: float) -> dict[str, float | None]:
+    """n, sigma68, median, tail_fraction and its binomial error of a resolution sample."""
+    n = int(resolution.size)
+    if n == 0:
+        return {"n": 0, "sigma68": None, "median": None,
+                "tail_fraction": None, "tail_fraction_err": None}
+    low, median, high = np.quantile(resolution, [(1 - CENTRAL_FRACTION) / 2, 0.5,
+                                                 1 - (1 - CENTRAL_FRACTION) / 2])
+    fraction, err = binomial(int((np.abs(resolution) > tail_mev).sum()), n)
+    return {"n": n, "sigma68": float((high - low) / 2), "median": float(median),
+            "tail_fraction": fraction, "tail_fraction_err": err}
+
+
+def binned_stats(values: dict[str, np.ndarray], resolution: np.ndarray,
+                 names: list[str], tail_mev: float, p_true_edges: str) -> dict:
+    """{variable: {bin label: tail_stats}} over the tracks with truth."""
+    out: dict = {}
+    for name in names:
+        bins = NACTIVE_BINS if name == "nactive" else parse_edges(p_true_edges)
+        x = values[name]
+        out[name] = {}
+        for low, high in bins:
+            with np.errstate(invalid="ignore"):
+                mask = (x >= (low if low is not None else -np.inf)) \
+                    & (x < (high if high is not None else np.inf))
+            out[name][bin_label(low, high, name == "nactive")] = tail_stats(resolution[mask], tail_mev)
+    return out
+
+
 def resolution_metrics(counts: dict[str, int], resolution: np.ndarray,
-                       energy_loss: np.ndarray) -> dict[str, float]:
-    """The counts and both distributions' summaries, in METRICS order."""
+                       energy_loss: np.ndarray,
+                       tail_mev: float = 1.0) -> dict[str, float]:
+    """The counts, both distributions' summaries and the resolution tail, in METRICS order."""
     metrics = {key: float(counts[key]) for key in METRICS[:3]}
     metrics["n_tracks_with_truth"] = float(resolution.size)
     metrics.update(summary(resolution, "resolution"))
     metrics.update(summary(energy_loss, "energy_loss"))
     metrics["energy_loss_p90"] = float(np.quantile(energy_loss, 0.9))
+    tail = tail_stats(resolution, tail_mev)
+    metrics["tail_fraction"] = tail["tail_fraction"]
+    metrics["tail_fraction_err"] = tail["tail_fraction_err"]
     return metrics
 
 
@@ -201,8 +279,12 @@ def run(context: RunContext) -> RunOutcome:
     extra: dict = {"selection": selection}
     counts = {"n_events": 0, "n_events_selected": 0, "n_tracks_selected": 0}
     resolution, energy_loss, per_file = [], [], []
+    nactive, p_true = [], []
     try:
         _check_binning(params)
+        bin_names = parse_bins(params["bins"])
+        if bin_names:
+            parse_edges(params["p_true_edges"])
         for path in context.input_paths:
             variables, n_events = read_file(path)
             passing = select_tracks(variables, selection)
@@ -214,6 +296,8 @@ def run(context: RunContext) -> RunOutcome:
             counts["n_tracks_selected"] += int(passing.sum())
             resolution.append(variables["resolution"][truth])
             energy_loss.append(variables["energy_loss"][truth])
+            nactive.append(variables["nactive"][truth])
+            p_true.append(variables["mc_p_front"][truth])
             per_file.append({"file": str(path), "n_events": n_events,
                              "n_tracks_selected": int(passing.sum()),
                              "n_tracks_with_truth": int(truth.sum())})
@@ -233,7 +317,13 @@ def run(context: RunContext) -> RunOutcome:
                   "with sid 0) to compare with",
             extra=extra)
 
-    metrics = resolution_metrics(counts, resolution, energy_loss)
+    metrics = resolution_metrics(counts, resolution, energy_loss,
+                                 params["tail_mev"])
+    if bin_names:
+        extra["bins"] = binned_stats(
+            {"nactive": np.concatenate(nactive), "p_true": np.concatenate(p_true)},
+            resolution, bin_names, params["tail_mev"], params["p_true_edges"])
+        extra["tail_mev"] = params["tail_mev"]
     hists = {
         "resolution": histogram(resolution, params["resolution_min"],
                                 params["resolution_max"],
@@ -257,7 +347,8 @@ def summarize(metrics: dict[str, float]) -> str:
             f"{metrics['resolution_rms']:.3g}); energy loss before the tracker "
             f"median {metrics['energy_loss_median']:.3g} MeV/c (mean "
             f"{metrics['energy_loss_mean']:.3g}, 90% below "
-            f"{metrics['energy_loss_p90']:.3g}); from "
+            f"{metrics['energy_loss_p90']:.3g}); resolution tail fraction "
+            f"{metrics['tail_fraction']:.3g} +- {metrics['tail_fraction_err']:.2g}; from "
             f"{metrics['n_tracks_with_truth']:g} tracks in "
             f"{metrics['n_events_selected']:g} selected events.")
 
@@ -309,6 +400,19 @@ SPEC = AnalysisSpec(
         _range("energy_loss_max", "Upper edge", 10.0),
         ParamSpec(name="energy_loss_bin_width", default=0.1, minimum=1e-4,
                   description="Bin width of the energy-loss histogram (MeV/c)."),
+        ParamSpec(name="tail_mev", default=1.0, minimum=0.0,
+                  description="tail_fraction is the share of tracks with "
+                              "|resolution| above this (MeV/c)."),
+        ParamSpec(name="bins", default="", kind="text", allow_empty=True,
+                  description="Also report n, sigma68, median and tail_fraction "
+                              "per bin, in metadata.bins: 'nactive' (active hits "
+                              "<15, 15-19, 20-24, 25-29, 30-39, >=40), 'p_true' "
+                              "(true momentum at TT_Front, edges p_true_edges), "
+                              "or both, comma separated. Empty: no bins."),
+        ParamSpec(name="p_true_edges", default="90, 95, 100, 103", kind="text",
+                  description="Bin edges in MeV/c for bins='p_true': increasing "
+                              "numbers; bins run below the first and from the "
+                              "last upwards too."),
     ),
     summarize=summarize,
     input_hint=(

@@ -884,7 +884,17 @@ track; the `*_min`/`*_max`/`*_bin_width` parameters set only the histograms
 plots (`figures/resolution.png`, `figures/energy_loss.png`); the histograms
 span `*_min` to `*_max` exactly, in the whole number of bins nearest
 `*_bin_width` (the axis label gives the width used). How many tracks
-fall outside them is in `metadata.outside_histogram_range`. On the
+fall outside them is in `metadata.outside_histogram_range`.
+
+`tail_fraction` is the share of tracks with |resolution| > `tail_mev`
+(default 1 MeV/c), with its binomial `tail_fraction_err`. `bins` adds, in
+`metadata.bins`, `n`, `sigma68`, `median`, `tail_fraction` and
+`tail_fraction_err` for each bin of `nactive` (active hits: `<15`, `15-19`,
+`20-24`, `25-29`, `30-39`, `>=40`, as TrkCondTuning's resolution tables)
+and/or `p_true` (true momentum at TT_Front, edges `p_true_edges`, open at both
+ends), e.g. `bins="nactive, p_true"`; an empty bin has `n` 0 and null values.
+The binned tracks are the selected ones with truth, as for the metrics.
+On the
 CeMLeadingLogMix1BB example file, with the default selection, 7192 tracks
 in 7178 events give a resolution sigma68 of 0.22 MeV/c (median -0.005, rms
 1.5) and an energy loss with median 0.73 MeV/c (mean 1.39, 90% below
