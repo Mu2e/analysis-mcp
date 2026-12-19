@@ -20,7 +20,8 @@ online trigger's efficiency, rate and processing time (`trigger_efficiency`,
 `trigger_rate`, `trigger_timing`), the trigger efficiency read from
 EventNtuples, overall and as a function of a variable
 (`trigger_efficiency_ntuple`, `trigger_efficiency_ntuple_binned`), the
-Offline signal-track efficiency (`offline_efficiency_ntuple`), and
+Offline signal-track efficiency (`offline_efficiency_ntuple`), paired
+comparisons of two ntuple sets (`paired_comparison_ntuple`), and
 detector occupancy from digi, reco and EventNtuple files
 (`occupancy_digi`, `occupancy_reco`, `occupancy_ntuple`). Adding more is one
 small module each.
@@ -139,6 +140,7 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `trigger_rate_ntuple` | pileup EventNtuple file(s) with `trig_<path>` branches, e.g. NoPrimaryMix1BB | trigger rate in Hz, as `trigger_rate`, from the recorded decisions: per entry (a path, or an OR of paths `a \| b`) and for any entry |
 | `trigger_efficiency_ntuple_binned` | EventNtuple file(s) with `trig_<path>` branches | the same, in bins of a track variable or expression (reco or true momentum at the tracker front, beam intensity, ...), with a figure, CSV table and ROOT histograms |
 | `offline_efficiency_ntuple` | simulated signal EventNtuple file(s) (MC truth), optionally with `trig_<path>` branches | share of events with a truth-matched CE track (found / reco / loose / quality), and with `trigger_paths` the trigger efficiency overall and given a reco track, with binomial errors |
+| `paired_comparison_ntuple` | EventNtuple file(s) of the same events as `reference_file(s)`, with `trig_<path>` branches | events matched by (run, subrun, event): for a path or OR of paths the events gained/lost, McNemar z, efficiency change with its paired error and, for a background sample, the rate change in Hz; optionally the same for an Offline level |
 | `selection_efficiency_ntuple` | EventNtuple file(s) | fraction of events with a track passing a selection, of all ntuple events or of those passing a `denominator` cut |
 | `momentum_resolution_ntuple` | simulated EventNtuple file(s) (MC truth) | momentum resolution and energy loss before the tracker for tracks passing a selection: plots, histograms, mean/rms/median/sigma68 |
 | `calo_cluster_resolution_ntuple` | simulated EventNtuple file(s) (calo MC truth) | calorimeter cluster dE (reco minus true energy) and dT (reco time minus earliest true deposit) for clusters passing a selection: plots, histograms, mean/rms/median/sigma68 |
@@ -778,6 +780,40 @@ run_analysis(analysis="offline_efficiency_ntuple",
 Nothing is rerun. The errors use the same binomial posterior width as the
 trigger analyses (not TrkCondTuning's `sqrt(max(e(1-e), 1/n)/n)`). A file
 without `trkmcsim` (data) is refused, saying what the track branch lacks.
+
+## paired_comparison_ntuple
+
+Two EventNtuple sets made from the same events, e.g. before and after a
+retuning: `data_file(s)` is the new sample, `reference_file(s)` the baseline.
+Events are matched by (run, subrun, event); only those in both count
+(`n_common`; the rest are `n_only_new`/`n_only_ref`), and a repeated id in
+either sample is refused. For `trigger_paths` (a path or an OR joined by `|` or
+`,`) an event passes if any path accepted it:
+
+| metric | meaning |
+|---|---|
+| `gains`, `losses` | pass in new only, pass in the reference only |
+| `mcnemar_z` | (gains - losses) / sqrt(gains + losses), 0 if none changed |
+| `delta_eff`, `delta_eff_err` | (gains - losses) / n_common and its paired error sqrt(gains + losses) / n_common |
+| `pass_ref`, `pass_new` | passing events among the common ones |
+| `delta_rate_hz`, `delta_rate_hz_err`, `rate_ref_hz`, `rate_new_hz` | `role="background"` only (else NaN): `delta_eff` times the event rate `microbunch_rate_hz` x duty factor (`batch_mode`/`duty_factor`), as `trigger_rate_ntuple`; the same paired error |
+| `offline_*`, `joint_*` | with `offline_level` (found/reco/loose/quality, selected by `offline_efficiency_ntuple`'s parameters): the same statistics for having that level, and for level AND trigger |
+
+```python
+run_analysis(analysis="paired_comparison_ntuple",
+             data_file=".../new/nts.mu2e.CeMLeadingLogMix1BB.<tag>.root",
+             reference_file=".../ref/nts.mu2e.CeMLeadingLogMix1BB.<tag>.root",
+             output_dir=".../paired",
+             parameters={"trigger_paths": "apr_TrkDe_80m70p | cpr_TrkDe_80m70p",
+                         "offline_level": "reco"})
+```
+
+The paired error is the one that matters here: the unchanged events cancel,
+so a handful of changed events is resolved far below the binomial error of
+either sample. It takes no cost model: a trade-off such as
+`delta_eff - delta_rate_hz / cost` combines a signal run and a background run,
+so is left to the caller. `offline_level` needs simulated files with MC truth
+in both samples.
 
 ## selection_efficiency_ntuple
 

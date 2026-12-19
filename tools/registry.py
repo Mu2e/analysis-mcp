@@ -24,7 +24,8 @@ _ANALYSIS_MODULES = ("edep", "count", "muon_stop_rate", "approx_ce_sensitivity",
                      "fullsim.sensitivity", "total_edep_per_pot",
                      "edep_occupancy", "edep_occupancy_combine",
                      "optimize_selection_ntuple", "cosmic_rate", "cosmic_shape",
-                     "trigger_rate_ntuple", "offline_efficiency_ntuple")
+                     "trigger_rate_ntuple", "offline_efficiency_ntuple",
+                     "paired_comparison_ntuple")
 
 
 def _load() -> dict[str, AnalysisSpec]:

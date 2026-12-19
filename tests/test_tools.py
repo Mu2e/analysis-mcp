@@ -45,6 +45,7 @@ from tools.analyses import trigger_rate_ntuple as rntrig
 from tools.analyses import selection_efficiency_ntuple as nsel
 from tools.analyses import momentum_resolution_ntuple as nres
 from tools.analyses import offline_efficiency_ntuple as noff
+from tools.analyses import paired_comparison_ntuple as npair
 from tools.analyses import muon_stops as mstops
 from tools.analyses import calo_cluster_resolution_ntuple as ncalo
 from tools.analyses import variable_comparison_ntuple as vcmp
@@ -2369,6 +2370,116 @@ def test_offline_efficiency_reports_a_missing_trigger_branch(tmp_dir):
                           output_dir=tmp_dir,
                           parameters={"trigger_paths": "apr_Nope"})
     assert result.status == "error" and "apr_Nope" in result.message, result.message
+
+
+# --- paired_comparison_ntuple ------------------------------------------------------
+
+def _write_paired_ntuple(path, events, decisions):
+    """A tree of event ids (run 1, subrun 0, event numbers `events`) and trig_ branches."""
+    import uproot
+    n = len(events)
+    branches = {"run": np.ones(n, np.int32), "subrun": np.zeros(n, np.int32),
+                "event": np.asarray(events, np.int32),
+                **{f"trig_{k}": np.asarray(v, bool) for k, v in decisions.items()}}
+    with uproot.recreate(path) as f:
+        f.mktree(ntrig.TREE_PATH, {k: v.dtype for k, v in branches.items()}
+                 ).extend(branches)
+
+
+def test_paired_stats_count_gains_losses_and_the_mcnemar_z():
+    ref = np.array([1, 1, 1, 0, 0, 0, 1, 0], bool)
+    new = np.array([1, 0, 0, 1, 1, 1, 1, 0], bool)
+    s = npair.paired_stats(ref, new)
+    assert s["pass_ref"] == 4 and s["pass_new"] == 5
+    assert s["gains"] == 3 and s["losses"] == 2
+    assert math.isclose(s["mcnemar_z"], 1 / math.sqrt(5))
+    assert math.isclose(s["delta_eff"], 1 / 8) and math.isclose(s["delta_eff_err"], math.sqrt(5) / 8)
+    same = npair.paired_stats(ref, ref)
+    assert same["mcnemar_z"] == 0.0 and same["delta_eff"] == 0.0 and same["delta_eff_err"] == 0.0
+
+
+def test_paired_comparison_matches_events_by_id_and_converts_to_a_rate(tmp_dir):
+    new, ref = Path(tmp_dir) / "new.root", Path(tmp_dir) / "ref.root"
+    # events 0-7 in new, 2-9 in ref (in another order): 2-7 are common
+    _write_paired_ntuple(new, range(8), {"a": [1, 1, 0, 0, 1, 0, 0, 0],
+                                         "b": [0, 0, 1, 0, 0, 0, 0, 1]})
+    ids_ref = [9, 8, 7, 6, 5, 4, 3, 2]
+    _write_paired_ntuple(ref, ids_ref, {"a": [1, 1, 0, 0, 0, 0, 1, 0],
+                                        "b": [0, 0, 0, 0, 0, 0, 0, 0]})
+    result = run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                          reference_file=str(ref), output_dir=tmp_dir,
+                          parameters={"trigger_paths": "a | trig_b",
+                                      "role": "background"})
+    assert result.status == "success", result.message
+    m = result.metadata
+    assert m["n_common"] == 6 and m["n_only_new"] == 2 and m["n_only_ref"] == 2
+    # pass flags of (a or b) by event id, recomputed here from the inputs
+    id_new = {0: 1, 1: 1, 2: 1, 3: 0, 4: 1, 5: 0, 6: 0, 7: 1}
+    id_ref = dict(zip(ids_ref, [1, 1, 0, 0, 0, 0, 1, 0]))
+    common = range(2, 8)
+    pn = [bool(id_new[e]) for e in common]
+    pr = [bool(id_ref[e]) for e in common]
+    gains = sum(a and not b for a, b in zip(pn, pr))
+    losses = sum(b and not a for a, b in zip(pn, pr))
+    assert m["gains"] == gains and m["losses"] == losses
+    assert m["pass_new"] == sum(pn) and m["pass_ref"] == sum(pr)
+    assert math.isclose(m["delta_eff"], (gains - losses) / 6)
+    rate = trate_mod.MICROBUNCH_RATE_HZ * trate_mod.DUTY_FACTORS["1BB"]
+    assert math.isclose(m["delta_rate_hz"], (gains - losses) / 6 * rate)
+    assert math.isclose(m["delta_rate_hz_err"], math.sqrt(gains + losses) / 6 * rate)
+    assert math.isnan(m["offline_delta_eff"]) and math.isnan(m["joint_gains"])
+    signal = run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                          reference_file=str(ref), output_dir=tmp_dir,
+                          parameters={"trigger_paths": "a"})
+    assert signal.status == "success" and math.isnan(signal.metadata["delta_rate_hz"])
+    # path a alone: new passes 2-7 at event 4 only; ref at 3 (id 3 -> index 6) only
+    assert signal.metadata["n_common"] == 6
+    assert signal.metadata["gains"] == 1 and signal.metadata["losses"] == 1
+
+
+def test_paired_comparison_refuses_bad_pairings(tmp_dir):
+    one, two, other = (Path(tmp_dir) / n for n in ("one.root", "two.root", "other.root"))
+    _write_paired_ntuple(one, [0, 1, 2], {"a": [1, 0, 1]})
+    _write_paired_ntuple(two, [0, 1, 1], {"a": [1, 0, 1]})
+    _write_paired_ntuple(other, [10, 11], {"a": [1, 0]})
+
+    def go(new, ref, **params):
+        return run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                            reference_file=str(ref), output_dir=tmp_dir,
+                            parameters={"trigger_paths": "a", **params})
+    dup = go(one, two)
+    assert dup.status == "error" and "same (run, subrun, event)" in dup.message
+    none = go(one, other)
+    assert none.status == "error" and "no event is in both" in none.message
+    assert "role" in go(one, one, role="both").message
+    assert "offline_level" in go(one, one, offline_level="great").message
+    noref = run_analysis(analysis="paired_comparison_ntuple", data_file=str(one),
+                         output_dir=tmp_dir, parameters={"trigger_paths": "a"})
+    assert noref.status == "error" and "reference" in noref.message
+    nomc = go(one, one, offline_level="reco")        # no track branch in these files
+    assert nomc.status == "error" and "lacks" in nomc.message, nomc.message
+    missing = go(one, one, trigger_paths="nope")
+    assert missing.status == "error" and "nope" in missing.message
+
+
+def test_paired_comparison_offline_level_and_joint_use_the_same_events():
+    d_ref, lv_ref = _offline_levels()                    # reco on events 0 and 4
+    d_new, _ = _offline_levels(arrays=_offline_arrays())
+    d_new = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in d_new.items()}
+    d_new["nactive"][1] = 20.0                           # event 1 gains `reco`
+    d_new["nactive"][4] = 5.0                            # event 4 loses it
+    for d in (d_ref, d_new):
+        d.update(subrun=np.zeros(5, np.int64), event=np.arange(5, dtype=np.int64))
+    d_ref["trig"] = {"a": np.array([1, 0, 0, 0, 1], bool)}
+    d_new["trig"] = {"a": np.array([1, 1, 0, 0, 1], bool)}
+    kwargs = noff.level_kwargs({s.name: s.default for s in noff.SPEC.parameters})
+    m = npair.compare(d_new, d_ref, ["a"], kwargs, "reco", "signal", 1.0)
+    assert m["n_common"] == 5 and m["gains"] == 1 and m["losses"] == 0
+    assert m["offline_gains"] == 1 and m["offline_losses"] == 1
+    assert m["offline_mcnemar_z"] == 0.0 and m["offline_delta_eff"] == 0.0
+    # joint = reco AND trigger: event 1 gained both, event 4 lost reco only
+    assert m["joint_gains"] == 1 and m["joint_losses"] == 1 and m["joint_pass_ref"] == 2
+    assert tuple(m) == npair.METRICS and math.isnan(m["delta_rate_hz"])
 
 
 def test_resolution_sigma68_is_the_gaussian_sigma_and_ignores_the_tail():
