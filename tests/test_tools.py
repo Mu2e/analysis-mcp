@@ -412,6 +412,35 @@ def test_module_accepts_reads_the_description_once_per_environment(tmp_dir):
         mu2e_job._MODULE_DESCRIPTIONS.clear()
 
 
+def test_mu2e_job_command_limits_threads(tmp_dir):
+    from tools import mu2e_job
+    seen = {}
+
+    class Proc:
+        returncode, stderr, stdout = 0, "", ""
+
+    def fake_run(cmd, **kwargs):
+        seen["script"] = cmd[2]
+        return Proc
+
+    real = mu2e_job.subprocess.run
+    mu2e_job.subprocess.run = fake_run
+    try:
+        env = Mu2eEnv(kind="work_area", work_area=Path(tmp_dir))
+        out = mu2e_job.run_mu2e_job(fcl=Path("/x/a.fcl"), input_paths=[Path("/x/in.art")],
+                                    outdir=Path(tmp_dir) / "o", single=True,
+                                    timeout_s=10, env=env)
+    finally:
+        mu2e_job.subprocess.run = real
+    script = out.command
+    assert script == seen["script"]
+    assert "--nthreads 1 --nschedules 1" in script, script
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        assert f"export {var}=1" in script, script
+    # the exports come before the mu2e call
+    assert script.index("export OPENBLAS_NUM_THREADS=1") < script.index("mu2e -c")
+
+
 # --- the shared count parser (count.py) --------------------------------------
 
 def test_counts_parses_events_gen_events_and_the_named_prescale():

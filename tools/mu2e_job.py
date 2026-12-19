@@ -100,6 +100,10 @@ def validate_input_paths(paths: list[Path]) -> list[str]:
     ]
 
 
+THREAD_ENV_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+THREAD_FLAGS = "--nthreads 1 --nschedules 1"
+
+
 def run_mu2e_job(
     *,
     fcl: Path,
@@ -146,7 +150,11 @@ def run_mu2e_job(
         *(f"export MU2E_SEARCH_PATH=\"$MU2E_SEARCH_PATH\":{shlex.quote(str(d))}"
           for d in extra_search_dirs),
         'cd "$2"',
-        f'mu2e -c "{env.resolve_fcl(fcl, outdir)}" {input_flag} "$1"{nevts}',
+        # One thread per job: the node is shared, and mu2e (via KinKal's
+        # OpenBLAS) would otherwise start one thread per core.
+        *(f"export {v}=1" for v in THREAD_ENV_VARS),
+        f'mu2e -c "{env.resolve_fcl(fcl, outdir)}" {THREAD_FLAGS} '
+        f'{input_flag} "$1"{nevts}',
     ])
     try:
         proc = subprocess.run(

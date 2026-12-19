@@ -229,6 +229,12 @@ links):
   namespace (`nts.mmackenz.X...` → `mmackenz:`). `max_files=N` takes the
   first N files by name; a dataset over 2000 files needs it.
 
+Every `mu2e` job the server launches runs on one thread: the command line has
+`--nthreads 1 --nschedules 1` and the job environment sets
+`OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to 1. mu2e
+(through KinKal's OpenBLAS) would otherwise start one thread per core of the
+shared interactive node.
+
 A file is given either as an absolute path or as the name of a file
 registered in SAM or metacat, bare or as a DID (`mu2e:<name>`). Names and
 datasets are resolved by `tools/catalog.py` to `/pnfs` paths before
