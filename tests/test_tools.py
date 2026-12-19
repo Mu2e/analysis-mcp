@@ -44,6 +44,7 @@ from tools.analyses import trigger_efficiency_ntuple_binned as bntrig
 from tools.analyses import trigger_rate_ntuple as rntrig
 from tools.analyses import selection_efficiency_ntuple as nsel
 from tools.analyses import momentum_resolution_ntuple as nres
+from tools.analyses import offline_efficiency_ntuple as noff
 from tools.analyses import muon_stops as mstops
 from tools.analyses import calo_cluster_resolution_ntuple as ncalo
 from tools.analyses import variable_comparison_ntuple as vcmp
@@ -2248,6 +2249,126 @@ def test_resolution_and_energy_loss_come_from_the_shared_mc_variables():
         nres.select_tracks(variables, f"{name} == {name}")
     assert nres.select_tracks(variables, "mc_start_code == 168 and resolution < 0"
                               ).tolist() == [True, False, False]
+
+
+# --- offline_efficiency_ntuple -----------------------------------------------------
+
+def _offline_arrays():
+    """Five events of CE-track candidates. 0: primary e-, p 100, 20/22 active,
+    good fit (reco and quality). 1: a better-populated track that is not the
+    primary (30 active) and a primary with 12 active (loose only). 2: no track.
+    3: primary at p = 60 (found only). 4: primary, 20 active of 40 (reco, not
+    quality)."""
+    import awkward as ak
+
+    def seg(sid, pz, p_t=80.0, momerr=0.3):
+        return {"sid": sid, "mom": {"fCoordinates": {"fX": 0.0, "fY": p_t, "fZ": pz}},
+                "momerr": momerr}
+
+    up = seg(0, -50.0)                                  # upstream TT_Front leg
+    down = seg(0, 60.0)                                 # p = 100
+    low = seg(0, 36.0, p_t=48.0)                        # p = 60
+    par = lambda t0err: {"t0err": t0err}
+    sim = lambda rel: [{"prirel": {"_rel": rel}}]
+    return {
+        "trk.pdg": ak.Array([[11], [11, 11], [], [11], [11]]),
+        "trk.nactive": ak.Array([[20], [30, 12], [], [20], [20]]),
+        "trk.nhits": ak.Array([[22], [32, 13], [], [22], [40]]),
+        "trk.fitcon": ak.Array([[0.5], [0.5, 0.5], [], [0.5], [0.5]]),
+        "trksegs": ak.Array([[[up, down]], [[down], [down]], [], [[low]], [[down]]]),
+        "trksegpars_lh": ak.Array([[[par(0.5), par(0.5)]],
+                                   [[par(0.5)], [par(0.5)]], [],
+                                   [[par(0.5)]], [[par(0.5)]]]),
+        "trkmcsim": ak.Array([[sim(0)], [sim(3), sim(0)], [], [sim(0)], [sim(0)]]),
+    }
+
+
+def _offline_levels(arrays=None, **over):
+    p = {s.name: s.default for s in noff.SPEC.parameters}
+    p.update(over)
+    d = noff.ce_track_arrays(arrays or _offline_arrays(), int(p["pdg"]))
+    d["run"] = np.ones(len(d["has"]), np.int64)
+    return d, noff.levels(d, **noff.level_kwargs(p))
+
+
+def test_offline_ce_track_is_the_primary_with_the_most_active_hits():
+    d, lv = _offline_levels()
+    assert d["has"].tolist() == [True, True, False, True, True]
+    # event 1: the 30-active track is not primary, so the 12-active one is taken
+    assert d["nactive"].tolist() == [20.0, 12.0, 0.0, 20.0, 20.0]
+    assert abs(d["p"][0] - 100.0) < 1e-6 and abs(d["p"][3] - 60.0) < 1e-6  # downstream leg
+    assert np.isnan(d["p"][2])
+    assert lv["found"].tolist() == [True, True, False, True, True]
+    assert lv["reco"].tolist() == [True, False, False, False, True]
+    assert lv["loose"].tolist() == [True, True, False, False, True]
+    assert lv["quality"].tolist() == [True, False, False, False, False]
+    # thresholds are parameters; the wrong sign of pdg finds nothing
+    _, tight = _offline_levels(nactive_reco=25, pmin=50)
+    assert tight["reco"].sum() == 0 and tight["loose"].tolist()[3] is True
+    assert _offline_levels(pdg=-11)[1]["found"].sum() == 0
+    _, strict = _offline_levels(max_momerr=0.2)
+    assert strict["quality"].sum() == 0
+
+
+def test_offline_efficiency_metrics_have_binomial_errors_and_joint_counts():
+    d, lv = _offline_levels()
+    d["trig"] = {"a": np.array([1, 0, 1, 0, 1], bool), "b": np.array([0, 0, 0, 0, 0], bool)}
+    assert noff.parse_or_expression("trig_a | b, a") == ["a", "b"]
+    for bad in ("a:10", "bad-name"):
+        try:
+            noff.parse_or_expression(bad)
+        except ntrig.NtupleError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    c = noff.count_all(d, lv, ["a", "b"])
+    assert c["trig_all"] == 3 and c["joint"]["reco"] == 2 and c["joint"]["loose"] == 2
+    m = noff.efficiency_metrics(c)
+    assert set(m) == set(noff.METRICS) and tuple(m) == noff.METRICS
+    assert m["n_reco"] == 2 and abs(m["reco_eff"] - 0.4) < 1e-12 and m["reco_eff_err"] > 0
+    assert m["trig_all_eff"] == 0.6 and m["n_joint"] == 2 and abs(m["joint_eff"] - 0.4) < 1e-12
+    assert m["trig_given_reco_eff"] == 1.0 and m["trig_given_reco_eff_err"] > 0
+    none = noff.efficiency_metrics(noff.count_all(d, lv, []))
+    assert none["trig_all_eff"] == -1.0 and none["trig_given_reco_eff"] == -1.0
+    assert none["reco_eff"] == 0.4
+
+
+def test_offline_efficiency_runs_through_the_registry_with_a_loader(tmp_dir):
+    d, _ = _offline_levels()
+    files = [Path(tmp_dir) / "a.root", Path(tmp_dir) / "b.root"]
+    for f in files:
+        f.write_bytes(b"")
+    d.update(subrun=np.zeros(5, np.int64),
+             event=np.arange(5, dtype=np.int64),
+             trig={"apr_A": np.array([1, 1, 0, 0, 0], bool)})
+    seen = []
+    real = noff.load_events
+
+    def fake(path, pdg, branch, names, with_track=True):
+        seen.append((pdg, branch, names))
+        return d
+    noff.load_events = fake
+    try:
+        result = run_analysis(analysis="offline_efficiency_ntuple",
+                              data_files=[str(f) for f in files], output_dir=tmp_dir,
+                              parameters={"trigger_paths": "trig_apr_A"})
+    finally:
+        noff.load_events = real
+    assert result.status == "success", result.message
+    meta = result.metadata
+    assert seen == [(11, "trk", ["apr_A"])] * 2 and meta["n_events"] == 10
+    assert meta["n_reco"] == 4 and meta["n_trig_all"] == 4
+    assert meta["joint"]["reco"] == 2 and meta["trig_given_reco_eff"] == 0.5
+    assert len(meta["per_file"]) == 2
+
+
+def test_offline_efficiency_reports_a_missing_trigger_branch(tmp_dir):
+    path = Path(tmp_dir) / "t.root"
+    _write_trig_ntuple(path, {"apr_A": [1, 0]})
+    result = run_analysis(analysis="offline_efficiency_ntuple", data_file=str(path),
+                          output_dir=tmp_dir,
+                          parameters={"trigger_paths": "apr_Nope"})
+    assert result.status == "error" and "apr_Nope" in result.message, result.message
 
 
 def test_resolution_sigma68_is_the_gaussian_sigma_and_ignores_the_tail():
