@@ -44,6 +44,8 @@ from tools.analyses import trigger_efficiency_ntuple_binned as bntrig
 from tools.analyses import trigger_rate_ntuple as rntrig
 from tools.analyses import selection_efficiency_ntuple as nsel
 from tools.analyses import momentum_resolution_ntuple as nres
+from tools.analyses import offline_efficiency_ntuple as noff
+from tools.analyses import paired_comparison_ntuple as npair
 from tools.analyses import muon_stops as mstops
 from tools.analyses import calo_cluster_resolution_ntuple as ncalo
 from tools.analyses import variable_comparison_ntuple as vcmp
@@ -410,6 +412,35 @@ def test_module_accepts_reads_the_description_once_per_environment(tmp_dir):
     finally:
         mu2e_job.subprocess.run = real
         mu2e_job._MODULE_DESCRIPTIONS.clear()
+
+
+def test_mu2e_job_command_limits_threads(tmp_dir):
+    from tools import mu2e_job
+    seen = {}
+
+    class Proc:
+        returncode, stderr, stdout = 0, "", ""
+
+    def fake_run(cmd, **kwargs):
+        seen["script"] = cmd[2]
+        return Proc
+
+    real = mu2e_job.subprocess.run
+    mu2e_job.subprocess.run = fake_run
+    try:
+        env = Mu2eEnv(kind="work_area", work_area=Path(tmp_dir))
+        out = mu2e_job.run_mu2e_job(fcl=Path("/x/a.fcl"), input_paths=[Path("/x/in.art")],
+                                    outdir=Path(tmp_dir) / "o", single=True,
+                                    timeout_s=10, env=env)
+    finally:
+        mu2e_job.subprocess.run = real
+    script = out.command
+    assert script == seen["script"]
+    assert "--nthreads 1 --nschedules 1" in script, script
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        assert f"export {var}=1" in script, script
+    # the exports come before the mu2e call
+    assert script.index("export OPENBLAS_NUM_THREADS=1") < script.index("mu2e -c")
 
 
 # --- the shared count parser (count.py) --------------------------------------
@@ -2221,6 +2252,236 @@ def test_resolution_and_energy_loss_come_from_the_shared_mc_variables():
                               ).tolist() == [True, False, False]
 
 
+# --- offline_efficiency_ntuple -----------------------------------------------------
+
+def _offline_arrays():
+    """Five events of CE-track candidates. 0: primary e-, p 100, 20/22 active,
+    good fit (reco and quality). 1: a better-populated track that is not the
+    primary (30 active) and a primary with 12 active (loose only). 2: no track.
+    3: primary at p = 60 (found only). 4: primary, 20 active of 40 (reco, not
+    quality)."""
+    import awkward as ak
+
+    def seg(sid, pz, p_t=80.0, momerr=0.3):
+        return {"sid": sid, "mom": {"fCoordinates": {"fX": 0.0, "fY": p_t, "fZ": pz}},
+                "momerr": momerr}
+
+    up = seg(0, -50.0)                                  # upstream TT_Front leg
+    down = seg(0, 60.0)                                 # p = 100
+    low = seg(0, 36.0, p_t=48.0)                        # p = 60
+    par = lambda t0err: {"t0err": t0err}
+    sim = lambda rel: [{"prirel": {"_rel": rel}}]
+    return {
+        "trk.pdg": ak.Array([[11], [11, 11], [], [11], [11]]),
+        "trk.nactive": ak.Array([[20], [30, 12], [], [20], [20]]),
+        "trk.nhits": ak.Array([[22], [32, 13], [], [22], [40]]),
+        "trk.fitcon": ak.Array([[0.5], [0.5, 0.5], [], [0.5], [0.5]]),
+        "trksegs": ak.Array([[[up, down]], [[down], [down]], [], [[low]], [[down]]]),
+        "trksegpars_lh": ak.Array([[[par(0.5), par(0.5)]],
+                                   [[par(0.5)], [par(0.5)]], [],
+                                   [[par(0.5)]], [[par(0.5)]]]),
+        "trkmcsim": ak.Array([[sim(0)], [sim(3), sim(0)], [], [sim(0)], [sim(0)]]),
+    }
+
+
+def _offline_levels(arrays=None, **over):
+    p = {s.name: s.default for s in noff.SPEC.parameters}
+    p.update(over)
+    d = noff.ce_track_arrays(arrays or _offline_arrays(), int(p["pdg"]))
+    d["run"] = np.ones(len(d["has"]), np.int64)
+    return d, noff.levels(d, **noff.level_kwargs(p))
+
+
+def test_offline_ce_track_is_the_primary_with_the_most_active_hits():
+    d, lv = _offline_levels()
+    assert d["has"].tolist() == [True, True, False, True, True]
+    # event 1: the 30-active track is not primary, so the 12-active one is taken
+    assert d["nactive"].tolist() == [20.0, 12.0, 0.0, 20.0, 20.0]
+    assert abs(d["p"][0] - 100.0) < 1e-6 and abs(d["p"][3] - 60.0) < 1e-6  # downstream leg
+    assert np.isnan(d["p"][2])
+    assert lv["found"].tolist() == [True, True, False, True, True]
+    assert lv["reco"].tolist() == [True, False, False, False, True]
+    assert lv["loose"].tolist() == [True, True, False, False, True]
+    assert lv["quality"].tolist() == [True, False, False, False, False]
+    # thresholds are parameters; the wrong sign of pdg finds nothing
+    _, tight = _offline_levels(nactive_reco=25, pmin=50)
+    assert tight["reco"].sum() == 0 and tight["loose"].tolist()[3] is True
+    assert _offline_levels(pdg=-11)[1]["found"].sum() == 0
+    _, strict = _offline_levels(max_momerr=0.2)
+    assert strict["quality"].sum() == 0
+
+
+def test_offline_efficiency_metrics_have_binomial_errors_and_joint_counts():
+    d, lv = _offline_levels()
+    d["trig"] = {"a": np.array([1, 0, 1, 0, 1], bool), "b": np.array([0, 0, 0, 0, 0], bool)}
+    assert noff.parse_or_expression("trig_a | b, a") == ["a", "b"]
+    for bad in ("a:10", "bad-name"):
+        try:
+            noff.parse_or_expression(bad)
+        except ntrig.NtupleError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    c = noff.count_all(d, lv, ["a", "b"])
+    assert c["trig_all"] == 3 and c["joint"]["reco"] == 2 and c["joint"]["loose"] == 2
+    m = noff.efficiency_metrics(c)
+    assert set(m) == set(noff.METRICS) and tuple(m) == noff.METRICS
+    assert m["n_reco"] == 2 and abs(m["reco_eff"] - 0.4) < 1e-12 and m["reco_eff_err"] > 0
+    assert m["trig_all_eff"] == 0.6 and m["n_joint"] == 2 and abs(m["joint_eff"] - 0.4) < 1e-12
+    assert m["trig_given_reco_eff"] == 1.0 and m["trig_given_reco_eff_err"] > 0
+    none = noff.efficiency_metrics(noff.count_all(d, lv, []))
+    assert none["trig_all_eff"] == -1.0 and none["trig_given_reco_eff"] == -1.0
+    assert none["reco_eff"] == 0.4
+
+
+def test_offline_efficiency_runs_through_the_registry_with_a_loader(tmp_dir):
+    d, _ = _offline_levels()
+    files = [Path(tmp_dir) / "a.root", Path(tmp_dir) / "b.root"]
+    for f in files:
+        f.write_bytes(b"")
+    d.update(subrun=np.zeros(5, np.int64),
+             event=np.arange(5, dtype=np.int64),
+             trig={"apr_A": np.array([1, 1, 0, 0, 0], bool)})
+    seen = []
+    real = noff.load_events
+
+    def fake(path, pdg, branch, names, with_track=True):
+        seen.append((pdg, branch, names))
+        return d
+    noff.load_events = fake
+    try:
+        result = run_analysis(analysis="offline_efficiency_ntuple",
+                              data_files=[str(f) for f in files], output_dir=tmp_dir,
+                              parameters={"trigger_paths": "trig_apr_A"})
+    finally:
+        noff.load_events = real
+    assert result.status == "success", result.message
+    meta = result.metadata
+    assert seen == [(11, "trk", ["apr_A"])] * 2 and meta["n_events"] == 10
+    assert meta["n_reco"] == 4 and meta["n_trig_all"] == 4
+    assert meta["joint"]["reco"] == 2 and meta["trig_given_reco_eff"] == 0.5
+    assert len(meta["per_file"]) == 2
+
+
+def test_offline_efficiency_reports_a_missing_trigger_branch(tmp_dir):
+    path = Path(tmp_dir) / "t.root"
+    _write_trig_ntuple(path, {"apr_A": [1, 0]})
+    result = run_analysis(analysis="offline_efficiency_ntuple", data_file=str(path),
+                          output_dir=tmp_dir,
+                          parameters={"trigger_paths": "apr_Nope"})
+    assert result.status == "error" and "apr_Nope" in result.message, result.message
+
+
+# --- paired_comparison_ntuple ------------------------------------------------------
+
+def _write_paired_ntuple(path, events, decisions):
+    """A tree of event ids (run 1, subrun 0, event numbers `events`) and trig_ branches."""
+    import uproot
+    n = len(events)
+    branches = {"run": np.ones(n, np.int32), "subrun": np.zeros(n, np.int32),
+                "event": np.asarray(events, np.int32),
+                **{f"trig_{k}": np.asarray(v, bool) for k, v in decisions.items()}}
+    with uproot.recreate(path) as f:
+        f.mktree(ntrig.TREE_PATH, {k: v.dtype for k, v in branches.items()}
+                 ).extend(branches)
+
+
+def test_paired_stats_count_gains_losses_and_the_mcnemar_z():
+    ref = np.array([1, 1, 1, 0, 0, 0, 1, 0], bool)
+    new = np.array([1, 0, 0, 1, 1, 1, 1, 0], bool)
+    s = npair.paired_stats(ref, new)
+    assert s["pass_ref"] == 4 and s["pass_new"] == 5
+    assert s["gains"] == 3 and s["losses"] == 2
+    assert math.isclose(s["mcnemar_z"], 1 / math.sqrt(5))
+    assert math.isclose(s["delta_eff"], 1 / 8) and math.isclose(s["delta_eff_err"], math.sqrt(5) / 8)
+    same = npair.paired_stats(ref, ref)
+    assert same["mcnemar_z"] == 0.0 and same["delta_eff"] == 0.0 and same["delta_eff_err"] == 0.0
+
+
+def test_paired_comparison_matches_events_by_id_and_converts_to_a_rate(tmp_dir):
+    new, ref = Path(tmp_dir) / "new.root", Path(tmp_dir) / "ref.root"
+    # events 0-7 in new, 2-9 in ref (in another order): 2-7 are common
+    _write_paired_ntuple(new, range(8), {"a": [1, 1, 0, 0, 1, 0, 0, 0],
+                                         "b": [0, 0, 1, 0, 0, 0, 0, 1]})
+    ids_ref = [9, 8, 7, 6, 5, 4, 3, 2]
+    _write_paired_ntuple(ref, ids_ref, {"a": [1, 1, 0, 0, 0, 0, 1, 0],
+                                        "b": [0, 0, 0, 0, 0, 0, 0, 0]})
+    result = run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                          reference_file=str(ref), output_dir=tmp_dir,
+                          parameters={"trigger_paths": "a | trig_b",
+                                      "role": "background"})
+    assert result.status == "success", result.message
+    m = result.metadata
+    assert m["n_common"] == 6 and m["n_only_new"] == 2 and m["n_only_ref"] == 2
+    # pass flags of (a or b) by event id, recomputed here from the inputs
+    id_new = {0: 1, 1: 1, 2: 1, 3: 0, 4: 1, 5: 0, 6: 0, 7: 1}
+    id_ref = dict(zip(ids_ref, [1, 1, 0, 0, 0, 0, 1, 0]))
+    common = range(2, 8)
+    pn = [bool(id_new[e]) for e in common]
+    pr = [bool(id_ref[e]) for e in common]
+    gains = sum(a and not b for a, b in zip(pn, pr))
+    losses = sum(b and not a for a, b in zip(pn, pr))
+    assert m["gains"] == gains and m["losses"] == losses
+    assert m["pass_new"] == sum(pn) and m["pass_ref"] == sum(pr)
+    assert math.isclose(m["delta_eff"], (gains - losses) / 6)
+    rate = trate_mod.MICROBUNCH_RATE_HZ * trate_mod.DUTY_FACTORS["1BB"]
+    assert math.isclose(m["delta_rate_hz"], (gains - losses) / 6 * rate)
+    assert math.isclose(m["delta_rate_hz_err"], math.sqrt(gains + losses) / 6 * rate)
+    assert math.isnan(m["offline_delta_eff"]) and math.isnan(m["joint_gains"])
+    signal = run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                          reference_file=str(ref), output_dir=tmp_dir,
+                          parameters={"trigger_paths": "a"})
+    assert signal.status == "success" and math.isnan(signal.metadata["delta_rate_hz"])
+    # path a alone: new passes 2-7 at event 4 only; ref at 3 (id 3 -> index 6) only
+    assert signal.metadata["n_common"] == 6
+    assert signal.metadata["gains"] == 1 and signal.metadata["losses"] == 1
+
+
+def test_paired_comparison_refuses_bad_pairings(tmp_dir):
+    one, two, other = (Path(tmp_dir) / n for n in ("one.root", "two.root", "other.root"))
+    _write_paired_ntuple(one, [0, 1, 2], {"a": [1, 0, 1]})
+    _write_paired_ntuple(two, [0, 1, 1], {"a": [1, 0, 1]})
+    _write_paired_ntuple(other, [10, 11], {"a": [1, 0]})
+
+    def go(new, ref, **params):
+        return run_analysis(analysis="paired_comparison_ntuple", data_file=str(new),
+                            reference_file=str(ref), output_dir=tmp_dir,
+                            parameters={"trigger_paths": "a", **params})
+    dup = go(one, two)
+    assert dup.status == "error" and "same (run, subrun, event)" in dup.message
+    none = go(one, other)
+    assert none.status == "error" and "no event is in both" in none.message
+    assert "role" in go(one, one, role="both").message
+    assert "offline_level" in go(one, one, offline_level="great").message
+    noref = run_analysis(analysis="paired_comparison_ntuple", data_file=str(one),
+                         output_dir=tmp_dir, parameters={"trigger_paths": "a"})
+    assert noref.status == "error" and "reference" in noref.message
+    nomc = go(one, one, offline_level="reco")        # no track branch in these files
+    assert nomc.status == "error" and "lacks" in nomc.message, nomc.message
+    missing = go(one, one, trigger_paths="nope")
+    assert missing.status == "error" and "nope" in missing.message
+
+
+def test_paired_comparison_offline_level_and_joint_use_the_same_events():
+    d_ref, lv_ref = _offline_levels()                    # reco on events 0 and 4
+    d_new, _ = _offline_levels(arrays=_offline_arrays())
+    d_new = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in d_new.items()}
+    d_new["nactive"][1] = 20.0                           # event 1 gains `reco`
+    d_new["nactive"][4] = 5.0                            # event 4 loses it
+    for d in (d_ref, d_new):
+        d.update(subrun=np.zeros(5, np.int64), event=np.arange(5, dtype=np.int64))
+    d_ref["trig"] = {"a": np.array([1, 0, 0, 0, 1], bool)}
+    d_new["trig"] = {"a": np.array([1, 1, 0, 0, 1], bool)}
+    kwargs = noff.level_kwargs({s.name: s.default for s in noff.SPEC.parameters})
+    m = npair.compare(d_new, d_ref, ["a"], kwargs, "reco", "signal", 1.0)
+    assert m["n_common"] == 5 and m["gains"] == 1 and m["losses"] == 0
+    assert m["offline_gains"] == 1 and m["offline_losses"] == 1
+    assert m["offline_mcnemar_z"] == 0.0 and m["offline_delta_eff"] == 0.0
+    # joint = reco AND trigger: event 1 gained both, event 4 lost reco only
+    assert m["joint_gains"] == 1 and m["joint_losses"] == 1 and m["joint_pass_ref"] == 2
+    assert tuple(m) == npair.METRICS and math.isnan(m["delta_rate_hz"])
+
+
 def test_resolution_sigma68_is_the_gaussian_sigma_and_ignores_the_tail():
     rng = np.random.default_rng(1)
     core = rng.normal(0.0, 0.2, 100_000)
@@ -2231,6 +2492,49 @@ def test_resolution_sigma68_is_the_gaussian_sigma_and_ignores_the_tail():
     tailed = np.concatenate([core, np.full(2_000, -20.0), [np.nan]])
     t = nres.summary(tailed, "x")
     assert t["x_rms"] > 2.0 and abs(t["x_sigma68"] - 0.2) < 0.01
+
+
+def test_resolution_tail_fraction_and_bins():
+    res = np.array([0.1, -0.2, 1.5, -2.0, 0.3, 0.0, 0.5, 0.9])
+    nact = np.array([12, 16, 22, 27, 33, 45, 17, 41.0])
+    p = np.array([85, 92, 96, 99, 101, 104, 91, 120.0])
+    metrics = nres.resolution_metrics(
+        {"n_events": 8, "n_events_selected": 8, "n_tracks_selected": 8}, res,
+        np.ones(8), tail_mev=1.0)
+    assert tuple(metrics) == nres.METRICS
+    assert metrics["tail_fraction"] == 2 / 8
+    assert metrics["tail_fraction_err"] > 0
+    wide = nres.resolution_metrics({"n_events": 8, "n_events_selected": 8,
+                                    "n_tracks_selected": 8}, res, np.ones(8), 1.8)
+    assert wide["tail_fraction"] == 1 / 8
+    assert nres.parse_bins("nactive, p_true") == ["nactive", "p_true"]
+    assert nres.parse_bins("") == []
+    for bad in ("nhits", "nactive p"):
+        try:
+            nres.parse_bins(bad)
+        except nres.ResolutionError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    for bad in ("", "5, 3", "a"):
+        try:
+            nres.parse_edges(bad)
+        except nres.ResolutionError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should have been refused")
+    bins = nres.binned_stats({"nactive": nact, "p_true": p}, res,
+                             ["nactive", "p_true"], 1.0, "90, 95, 100")
+    assert list(bins["nactive"]) == ["<15", "15-19", "20-24", "25-29", "30-39", ">=40"]
+    assert [b["n"] for b in bins["nactive"].values()] == [1, 2, 1, 1, 1, 2]
+    assert bins["nactive"]["25-29"]["tail_fraction"] == 1 / 1
+    assert list(bins["p_true"]) == ["<90", "90-95", "95-100", ">=100"]
+    assert [b["n"] for b in bins["p_true"].values()] == [1, 2, 2, 3]
+    assert bins["p_true"]["<90"]["sigma68"] is not None
+    empty = nres.binned_stats({"nactive": np.array([20.0]), "p_true": p[:1]},
+                              res[:1], ["nactive"], 1.0, "")
+    assert empty["nactive"]["<15"] == {"n": 0, "sigma68": None, "median": None,
+                                       "tail_fraction": None, "tail_fraction_err": None}
 
 
 def test_resolution_writes_histograms_and_refuses_bad_binning(tmp_dir):
@@ -2287,6 +2591,14 @@ def test_resolution_on_a_real_file(tmp_dir):
     assert meta["n_tracks_with_truth"] <= meta["n_tracks_selected"]
     assert 0.1 < meta["resolution_sigma68"] < 0.5 and abs(meta["resolution_median"]) < 0.1
     assert 0.0 < meta["energy_loss_median"] < meta["energy_loss_mean"]  # a long tail
+    assert 0.0 < meta["tail_fraction"] < 0.5 and meta["tail_fraction_err"] > 0
+    binned = run_analysis(analysis="momentum_resolution_ntuple",
+                          data_file=str(NTUPLE_FILE), output_dir=tmp_dir,
+                          parameters={"bins": "nactive, p_true"})
+    assert binned.status == "success", binned.message
+    for variable in ("nactive", "p_true"):
+        counts = [b["n"] for b in binned.metadata["bins"][variable].values()]
+        assert sum(counts) == meta["n_tracks_with_truth"], (variable, counts)
     assert all(Path(f).exists() for f in result.files) and len(result.files) == 3
     ce = run_analysis(analysis="momentum_resolution_ntuple",
                       data_file=str(NTUPLE_FILE), output_dir=tmp_dir,

@@ -19,7 +19,9 @@ instead (`cosmic_shape`), muon stops per material (`stop_materials`), the
 online trigger's efficiency, rate and processing time (`trigger_efficiency`,
 `trigger_rate`, `trigger_timing`), the trigger efficiency read from
 EventNtuples, overall and as a function of a variable
-(`trigger_efficiency_ntuple`, `trigger_efficiency_ntuple_binned`), and
+(`trigger_efficiency_ntuple`, `trigger_efficiency_ntuple_binned`), the
+Offline signal-track efficiency (`offline_efficiency_ntuple`), paired
+comparisons of two ntuple sets (`paired_comparison_ntuple`), and
 detector occupancy from digi, reco and EventNtuple files
 (`occupancy_digi`, `occupancy_reco`, `occupancy_ntuple`). Adding more is one
 small module each.
@@ -137,6 +139,8 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `trigger_efficiency_ntuple` | EventNtuple file(s) with `trig_<path>` branches | of events with a track passing a selection (every event, for an empty one), the fraction any given path accepted, and per path |
 | `trigger_rate_ntuple` | pileup EventNtuple file(s) with `trig_<path>` branches, e.g. NoPrimaryMix1BB | trigger rate in Hz, as `trigger_rate`, from the recorded decisions: per entry (a path, or an OR of paths `a \| b`) and for any entry |
 | `trigger_efficiency_ntuple_binned` | EventNtuple file(s) with `trig_<path>` branches | the same, in bins of a track variable or expression (reco or true momentum at the tracker front, beam intensity, ...), with a figure, CSV table and ROOT histograms |
+| `offline_efficiency_ntuple` | simulated signal EventNtuple file(s) (MC truth), optionally with `trig_<path>` branches | share of events with a truth-matched CE track (found / reco / loose / quality), and with `trigger_paths` the trigger efficiency overall and given a reco track, with binomial errors |
+| `paired_comparison_ntuple` | EventNtuple file(s) of the same events as `reference_file(s)`, with `trig_<path>` branches | events matched by (run, subrun, event): for a path or OR of paths the events gained/lost, McNemar z, efficiency change with its paired error and, for a background sample, the rate change in Hz; optionally the same for an Offline level |
 | `selection_efficiency_ntuple` | EventNtuple file(s) | fraction of events with a track passing a selection, of all ntuple events or of those passing a `denominator` cut |
 | `momentum_resolution_ntuple` | simulated EventNtuple file(s) (MC truth) | momentum resolution and energy loss before the tracker for tracks passing a selection: plots, histograms, mean/rms/median/sigma68 |
 | `calo_cluster_resolution_ntuple` | simulated EventNtuple file(s) (calo MC truth) | calorimeter cluster dE (reco minus true energy) and dT (reco time minus earliest true deposit) for clusters passing a selection: plots, histograms, mean/rms/median/sigma68 |
@@ -228,6 +232,12 @@ links):
   that is not a SAM definition is looked up in metacat under its owner's
   namespace (`nts.mmackenz.X...` → `mmackenz:`). `max_files=N` takes the
   first N files by name; a dataset over 2000 files needs it.
+
+Every `mu2e` job the server launches runs on one thread: the command line has
+`--nthreads 1 --nschedules 1` and the job environment sets
+`OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to 1. mu2e
+(through KinKal's OpenBLAS) would otherwise start one thread per core of the
+shared interactive node.
 
 A file is given either as an absolute path or as the name of a file
 registered in SAM or metacat, bare or as a DID (`mu2e:<name>`). Names and
@@ -734,6 +744,77 @@ On the CeMLeadingLogMix1BB example file at the default selection, apr or cpr
 to about 88% at 50-70M (few events); in `p_front` it rises from about 62% at
 80-82 MeV/c to 97% above 98 MeV/c.
 
+## offline_efficiency_ntuple
+
+Offline reconstruction efficiency of the signal track, and the trigger
+efficiency given it, from a simulated signal EventNtuple (the definitions of
+TrkCondTuning's `offline` metric). One "CE track" is chosen per event: among
+the tracks of `track_branch` (default `trk`) with `trk.pdg == pdg`, a
+downstream-going TT_Front crossing (pz > 0) and a main MC particle that is the
+primary (`trkmcsim[0].prirel` SAME), the one with the most active hits. Levels,
+each as a fraction of *all* events in the file(s), with a binomial `*_eff_err`
+and a count `n_*`:
+
+| level | requirement |
+|---|---|
+| `found` | such a track exists |
+| `reco` | found, p(TT_Front) > `pmin` (75 MeV/c) and nactive >= `nactive_reco` (15) |
+| `loose` | found, p(TT_Front) > `pmin` and nactive >= `nactive_loose` (10) |
+| `quality` | `reco` and the TrkQual-input box cuts: nactive/nhits > `min_active_frac` (0.8), fitcon > `min_fitcon` (1e-3), t0err < `max_t0err` (0.9 ns), momerr < `max_momerr` (0.5 MeV/c) |
+
+With `trigger_paths` (one path, or an OR of paths joined by `|` or `,`;
+the `trig_` prefix is optional, no prescales), the recorded decisions give
+`trig_all_eff` (events the trigger accepted, whether or not there is a
+track), `joint_eff` (reco AND trigger, over all events) and
+`trig_given_reco_eff` (of the reco events, the share accepted); the joint
+count at every level is in `metadata.joint`. Without `trigger_paths` those
+metrics read -1.
+
+```python
+run_analysis(analysis="offline_efficiency_ntuple",
+             dataset="nts.mu2e.CeMLeadingLogMix1BB.MDC2025au_best_v1_1-001.root",
+             max_files=5, output_dir=".../offline_eff",
+             parameters={"trigger_paths": "apr_TrkDe_80m70p | cpr_TrkDe_80m70p"})
+```
+
+Nothing is rerun. The errors use the same binomial posterior width as the
+trigger analyses (not TrkCondTuning's `sqrt(max(e(1-e), 1/n)/n)`). A file
+without `trkmcsim` (data) is refused, saying what the track branch lacks.
+
+## paired_comparison_ntuple
+
+Two EventNtuple sets made from the same events, e.g. before and after a
+retuning: `data_file(s)` is the new sample, `reference_file(s)` the baseline.
+Events are matched by (run, subrun, event); only those in both count
+(`n_common`; the rest are `n_only_new`/`n_only_ref`), and a repeated id in
+either sample is refused. For `trigger_paths` (a path or an OR joined by `|` or
+`,`) an event passes if any path accepted it:
+
+| metric | meaning |
+|---|---|
+| `gains`, `losses` | pass in new only, pass in the reference only |
+| `mcnemar_z` | (gains - losses) / sqrt(gains + losses), 0 if none changed |
+| `delta_eff`, `delta_eff_err` | (gains - losses) / n_common and its paired error sqrt(gains + losses) / n_common |
+| `pass_ref`, `pass_new` | passing events among the common ones |
+| `delta_rate_hz`, `delta_rate_hz_err`, `rate_ref_hz`, `rate_new_hz` | `role="background"` only (else NaN): `delta_eff` times the event rate `microbunch_rate_hz` x duty factor (`batch_mode`/`duty_factor`), as `trigger_rate_ntuple`; the same paired error |
+| `offline_*`, `joint_*` | with `offline_level` (found/reco/loose/quality, selected by `offline_efficiency_ntuple`'s parameters): the same statistics for having that level, and for level AND trigger |
+
+```python
+run_analysis(analysis="paired_comparison_ntuple",
+             data_file=".../new/nts.mu2e.CeMLeadingLogMix1BB.<tag>.root",
+             reference_file=".../ref/nts.mu2e.CeMLeadingLogMix1BB.<tag>.root",
+             output_dir=".../paired",
+             parameters={"trigger_paths": "apr_TrkDe_80m70p | cpr_TrkDe_80m70p",
+                         "offline_level": "reco"})
+```
+
+The paired error is the one that matters here: the unchanged events cancel,
+so a handful of changed events is resolved far below the binomial error of
+either sample. It takes no cost model: a trade-off such as
+`delta_eff - delta_rate_hz / cost` combines a signal run and a background run,
+so is left to the caller. `offline_level` needs simulated files with MC truth
+in both samples.
+
 ## selection_efficiency_ntuple
 
 A plain selection efficiency from EventNtuple file(s): the fraction of events
@@ -803,7 +884,17 @@ track; the `*_min`/`*_max`/`*_bin_width` parameters set only the histograms
 plots (`figures/resolution.png`, `figures/energy_loss.png`); the histograms
 span `*_min` to `*_max` exactly, in the whole number of bins nearest
 `*_bin_width` (the axis label gives the width used). How many tracks
-fall outside them is in `metadata.outside_histogram_range`. On the
+fall outside them is in `metadata.outside_histogram_range`.
+
+`tail_fraction` is the share of tracks with |resolution| > `tail_mev`
+(default 1 MeV/c), with its binomial `tail_fraction_err`. `bins` adds, in
+`metadata.bins`, `n`, `sigma68`, `median`, `tail_fraction` and
+`tail_fraction_err` for each bin of `nactive` (active hits: `<15`, `15-19`,
+`20-24`, `25-29`, `30-39`, `>=40`, as TrkCondTuning's resolution tables)
+and/or `p_true` (true momentum at TT_Front, edges `p_true_edges`, open at both
+ends), e.g. `bins="nactive, p_true"`; an empty bin has `n` 0 and null values.
+The binned tracks are the selected ones with truth, as for the metrics.
+On the
 CeMLeadingLogMix1BB example file, with the default selection, 7192 tracks
 in 7178 events give a resolution sigma68 of 0.22 MeV/c (median -0.005, rms
 1.5) and an energy loss with median 0.73 MeV/c (mean 1.39, 90% below
