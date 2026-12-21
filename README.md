@@ -133,7 +133,7 @@ workflow can chain several runs and collect `metadata` uniformly.
 | `fullsim_sensitivity` | reconstructed CE-mixed-with-pileup EventNtuple `nts.*.root` file(s), e.g. CeMLeadingLogMix1BB | `S/sqrt(B)` for the best momentum window, as `approx_ce_sensitivity`, with the signal efficiency and detector response measured after the CE-like cuts |
 | `cosmic_rate` | cosmic EventNtuple `nts.*.root` file(s), e.g. a design point's split main and decay streams | the cosmic-ray background rate per second per MeV/c after `fullsim_sensitivity`'s cuts, each event counting its weight over its dataset's stored livetime, datasets adding; feeds `fullsim_sensitivity` with `cosmic_source` `rate` |
 | `cosmic_shape` | cosmic EventNtuple `nts.*.root` file(s) | the share of the cosmic rate in 90-130 MeV/c that falls in 100-110, per MeV/c, after `fullsim_sensitivity`'s cuts; feeds `cosmic_rate`'s `shape_factor` (`shape_method` `factor`) |
-| `trigger_efficiency` | signal digi art file(s) | fraction of events passing any of the given trigger paths, and per path |
+| `trigger_efficiency` | signal digi art file(s) | fraction of events in which a given trigger path fired on the simulated primary (or, with `require_signal_match=0`, on anything), and per path |
 | `trigger_rate` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger rate in Hz averaged over the cycle (duty factor from `batch_mode`) and on spill, overall and per path |
 | `trigger_timing` | pileup digi art file(s); default: mu2e-trig-config's CI sample | trigger processing time per event: mean, median, tail; per path and per module |
 | `trigger_efficiency_ntuple` | EventNtuple file(s) with `trig_<path>` branches | of events with a track passing a selection (every event, for an empty one), the fraction any given path accepted, and per path |
@@ -563,8 +563,56 @@ so the base is copied in rather than included.
   and each path's passes. Fractions carry the width of a uniform-prior
   posterior as their uncertainty, so a path that never fired on a short
   sample is not reported as exactly zero ± 0.
-- **`trigger_efficiency`** is relative to the events in the input: fold in
-  any filtering the sample already had (e.g. a "Triggerable" sample) yourself.
+- **`trigger_efficiency`** counts a signal event as triggered only when a
+  requested path fired *on the simulated primary particle*, not when anything
+  in the event fired it. The job also runs ArtAnalysis's `TriggerMCMatch`
+  analyzer (one tree entry per event, `trigMCMatch/events` in
+  `triggerMCMatch.root`; the added fcl lines are in `trigger_job.fcl`). For
+  each path that fired, it takes the objects of the last module's
+  `TriggerInfo` (tracks, else helixes, cosmics, calo clusters) and the best
+  one, and the server applies the decision: a **track** object (KalSeed,
+  HelixSeed, CosmicTrackSeed) is signal if at least `min_hit_fraction`
+  (0.5) of its straw hits come from the primary SimParticle; a **calo
+  cluster** if at least `min_calo_energy_fraction` (0.5) of its energy is
+  the primary's CaloShowerSim deposit. The primary's descendants (delta
+  rays, showers, decays) count as the primary by default
+  (`include_descendants=1`): in MDC2025 cosmic samples the primary particle
+  never has straw hits, every hit is on a descendant, so the primary alone
+  would match nothing. `include_descendants=0` counts the primary itself only. A path that fired on a TimeCluster, a
+  CaloTrigSeed or no TriggerInfo cannot be matched: it never counts, and is
+  reported per path as `unmatchable`.
+  - *Denominator.* All events in the input by default. `denominator_paths`
+    (`'Process:Path'` entries separated by `|`, OR'ed, e.g.
+    `'Digitize:TriggerableLHPath'`) keeps only events an earlier process's
+    paths accepted, and `min_primary_straw_hits` also requires that many
+    straw hits from the primary. Fold in anything else the sample was
+    already filtered by yourself.
+  - *Metrics.* `n_events` is the denominator, `n_triggered` the
+    signal-matched events (OR over the paths), `efficiency` and
+    `efficiency_err` their fraction. `n_triggered_any`, `efficiency_any` and
+    `efficiency_any_err` are the old any-firing count over the same events,
+    and `n_input_events` every processed event. `metadata.paths` has per path
+    `prescale`, `passed`, `passed_signal`, the two efficiencies, the counts of
+    evaluated object types and `unmatchable`, and `best_pdg_counts` (a
+    histogram of the PDG code owning most hits of the best object, for the
+    signal-matched and for all passing events; absent if the tree has no
+    `best_pdg_<path>` branch).
+  - *Tags.* `primary_particle_tag`, `straw_digi_mc_tag` and
+    `calo_shower_sim_tag` default to `compressDigiMCs` (MDC2025 dig files). A
+    re-digitizing `base_fcl` makes its own StrawDigiMCs, so set
+    `straw_digi_mc_tag` to `makeSD` then; the module stops the job
+    if a straw hit does not match its StrawDigiMC or the primaries and the
+    straw hits are in different SimParticle collections.
+    `calo_shower_sim_tag=""` leaves the calo truth out.
+  - *Checks.* Each path's flags in the tree must sum to its TrigReport pass
+    count (and there must be one entry per event), else the run is an error.
+  - *Environment.* `TriggerMCMatch` is in no Musing yet: use a work area built
+    on the ArtAnalysis branch that adds it. The server probes for it
+    (`mu2e --print-description`) and otherwise returns an error naming the
+    fix. `require_signal_match=false` runs the old event-level count from
+    art's TrigReport instead (no tree; `efficiency == efficiency_any`), and
+    works in any environment.
+  - `trigger_rate` and `trigger_timing` take none of this and run no analyzer.
 - **`trigger_rate`** turns the accept fraction into Hz with the online event
   rate: the on-spill microbunch rate (`microbunch_rate_hz`, one per 1695 ns)
   times the spill duty factor. The duty factor follows `batch_mode` —
@@ -1979,7 +2027,7 @@ goes to `mu2e`, art resolves it on `FHICL_FILE_PATH`, `fcl_exists` comes back
 python3 tests/test_tools.py
 ```
 
-395 tests, none of which start a mu2e job. Only one reaches SAM:
+421 tests, none of which start a mu2e job. Only one reaches SAM:
 `test_fullsim_measures_cosmics_on_the_cosmic_mix`, which needs SAM to
 list the cosmic mix (and expects it refused for storing no livetime); it
 skips only when SAM or metacat cannot be reached or the files are not on

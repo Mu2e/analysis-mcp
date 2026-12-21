@@ -39,6 +39,7 @@ from tools.analyses.muon_stop_rate import (PRESCALE_FILTER, job_fcl_text,
 from tools.analyses.stop_materials import combine_tables, material_rates
 from tools.analyses import trigger as trig
 from tools.analyses.trigger_efficiency import efficiency_metrics
+from tools.analyses import trigger_efficiency as teff
 from tools.analyses import trigger_efficiency_ntuple as ntrig
 from tools.analyses import trigger_efficiency_ntuple_binned as bntrig
 from tools.analyses import trigger_rate_ntuple as rntrig
@@ -59,6 +60,7 @@ from tools.analyses.trigger_timing import timing_metrics
 from tools.analyses import total_edep_per_pot as dose
 from tools.analyses import edep_occupancy as eocc
 from tools.analyses import edep_occupancy_combine as eoccc
+from tools.spec import RunContext
 from tools.mu2e_env import EnvError, Mu2eEnv, configure, current
 from tools.mu2e_job import (build_input_args, root_snapshot,
                             validate_input_paths, written_root_files)
@@ -8233,6 +8235,341 @@ def test_cosmic_rate_takes_the_count_windows_top_from_the_sample(tmp_dir):
     for params, needle in cases:
         bad = _cosmic_rate_run(tmp_dir, files, params)
         assert bad.error and needle in bad.error, (params, bad.error)
+
+
+# --- trigger efficiency with signal matching (TriggerMCMatch tree) -------------
+
+MATCH_PATHS = [("apr_TrkDe_80m70p", 1), ("cpr_TrkDe_80m70p", 1), ("calo_photon", 1)]
+MATCH_PARAMS = {"trigger_paths": "apr_TrkDe_80m70p, cpr_TrkDe_80m70p, calo_photon"}
+# the objects a path accepted, as TriggerMCMatch's tree records them
+_OBJ_NONE = dict(obj=0, nobj=0, nhit=-1, nprim=0, nfam=0, ecl=-1.0, eprim=-1.0, efam=-1.0)
+
+
+def _match_event(prim_nsh=20, sel=False, **fired):
+    """One tree entry. `fired` maps a path to the fields of its objects
+    (the rest as _OBJ_NONE); a path not named did not fire."""
+    row = {"prim_nsh": prim_nsh, "sel_TriggerableLHPath": sel}
+    for name, _ in MATCH_PATHS:
+        fields = fired.get(name)
+        row[f"trig_{name}"] = fields is not None
+        for key, value in {**_OBJ_NONE, **(fields or {})}.items():
+            row[f"{key}_{name}"] = value
+    return row
+
+
+def _match_events():
+    """Six events: A = apr_ (tracks), C = calo_photon, T = cpr_ (time cluster).
+    0: A on the primary (8 of 10 hits). 1: A on mostly a descendant's hits.
+    2: C on the primary's energy. 3: C mostly not the primary's; T fires on a
+    TimeCluster (unmatchable). 4: nothing fired. 5: A with no TriggerInfo.
+    """
+    A, T, C = "apr_TrkDe_80m70p", "cpr_TrkDe_80m70p", "calo_photon"
+    return [
+        _match_event(sel=True, **{A: dict(obj=1, nobj=1, nhit=10, nprim=8, nfam=9)}),
+        _match_event(sel=True, **{A: dict(obj=1, nobj=1, nhit=10, nprim=2, nfam=6)}),
+        _match_event(prim_nsh=3, sel=True,
+                     **{C: dict(obj=4, nobj=1, ecl=50.0, eprim=40.0, efam=45.0)}),
+        _match_event(prim_nsh=0,
+                     **{C: dict(obj=4, nobj=1, ecl=50.0, eprim=10.0, efam=20.0),
+                        T: dict(obj=6, nobj=1)}),
+        _match_event(),
+        _match_event(sel=True, **{A: dict(obj=0)}),
+    ]
+
+
+def _write_match_tree(path, rows):
+    import uproot
+    ints = ("obj", "nobj", "nhit", "nprim", "nfam", "prim_nsh")
+    columns = {}
+    for key in rows[0]:
+        values = [row[key] for row in rows]
+        kind = (np.bool_ if isinstance(values[0], (bool, np.bool_)) else
+                np.int32 if key.split("_")[0] in ints else np.float32)
+        columns[key] = np.array(values, dtype=kind)
+    # the contract's other event-level branches
+    columns["nprim"] = np.ones(len(rows), np.int32)
+    columns["prim_nsh_fam"] = columns["prim_nsh"]
+    columns["prim_calo_e"] = np.zeros(len(rows), np.float32)
+    columns["prim_calo_e_fam"] = np.zeros(len(rows), np.float32)
+    with uproot.recreate(path) as f:
+        tree = f.mktree(trig.MC_MATCH_TREE, {k: v.dtype for k, v in columns.items()})
+        tree.extend(columns)
+
+
+def _match_report(passed=(3, 1, 2)):
+    return trig.TrigReport(
+        n_events=6, n_passed=5,
+        paths={name: trig.PathCounts(6, n, 6 - n, 0)
+               for (name, _), n in zip(MATCH_PATHS, passed)})
+
+
+def _match_defaults(**changes):
+    # primary only unless a test asks, so the scenarios below read simply
+    params = teff.SPEC.resolve_params({**MATCH_PARAMS, "include_descendants": 0})
+    return {**params, **changes}
+
+
+def _run_match(tmp_dir, params, rows=None, report=None, stdout=""):
+    """teff.run with the job faked: it writes the tree, as the analyzer would."""
+    outdir = Path(tmp_dir)
+    calls = {}
+
+    def fake_job(context, mc_match=None):
+        calls["mc_match"] = mc_match
+        if mc_match is not None:
+            _write_match_tree(context.outdir / trig.MC_MATCH_FILE,
+                              rows if rows is not None else _match_events())
+        job = types.SimpleNamespace(log_path=outdir / "mu2e.log", stdout=stdout,
+                                    stdout_tail=lambda: "")
+        return trig.TriggerRun(paths=MATCH_PATHS, job=job,
+                               report=report or _match_report(),
+                               extra={"returncode": 0})
+    context = RunContext(input_paths=[], outdir=outdir, params=params, timeout_s=1)
+    with _patched(teff, run_trigger_job=fake_job):
+        outcome = teff.run(context)
+    return outcome, calls
+
+
+def test_signal_match_counts_only_firing_on_the_primary(tmp_dir):
+    outcome, calls = _run_match(tmp_dir, _match_defaults(include_descendants=0))
+    assert outcome.error is None, outcome.error
+    assert calls["mc_match"].straw_digi_mc_tag == "compressDigiMCs"
+    m = outcome.metrics
+    assert tuple(m) == teff.METRICS
+    # any firing: events 0,1,2,3,5; on the primary: 0 (A) and 2 (C)
+    assert (m["n_input_events"], m["n_events"]) == (6, 6)
+    assert (m["n_triggered_any"], m["n_triggered"]) == (5, 2)
+    assert abs(m["efficiency"] - 2 / 6) < 0.05 and abs(m["efficiency_any"] - 5 / 6) < 0.05
+    paths = outcome.extra["paths"]
+    a, t, c = (paths[n] for n, _ in MATCH_PATHS)
+    assert (a["passed"], a["passed_signal"], a["unmatchable"]) == (3, 1, 1)
+    assert a["object_types"] == {"none": 1, "KalSeed": 2}
+    assert (c["passed"], c["passed_signal"], c["unmatchable"]) == (2, 1, 0)
+    assert c["object_types"] == {"CaloCluster": 2}
+    # a TimeCluster cannot be matched: passed, never signal
+    assert (t["passed"], t["passed_signal"], t["unmatchable"]) == (1, 0, 1)
+    assert t["object_types"] == {"TimeCluster": 1}
+    assert a["prescale"] == 1 and "efficiency_any_err" in a
+
+
+def test_descendants_are_counted_by_default(tmp_dir):
+    # cosmic primaries have no straw hits, so the family is the default
+    assert teff.SPEC.resolve_params(MATCH_PARAMS)["include_descendants"] == 1
+    outcome, _ = _run_match(tmp_dir, teff.SPEC.resolve_params(MATCH_PARAMS))
+    assert outcome.metrics["n_triggered"] == 3      # events 0, 1 (A) and 2 (C)
+    a = outcome.extra["paths"]["apr_TrkDe_80m70p"]
+    assert (a["passed"], a["passed_signal"]) == (3, 2)
+    assert "cosmic" in {p.name: p for p in teff.SPEC.parameters}[
+        "include_descendants"].description
+
+
+def test_best_pdg_counts_are_per_path_and_optional(tmp_dir):
+    rows = _match_events()
+    A = "apr_TrkDe_80m70p"
+    for i, row in enumerate(rows):
+        for name, _ in MATCH_PATHS:
+            row[f"best_pdg_{name}"] = 13 if i == 0 else (11 if i == 1 else 0)
+    outcome, _ = _run_match(tmp_dir, _match_defaults(), rows=rows)
+    counts = outcome.extra["paths"][A]["best_pdg_counts"]
+    # A passed on events 0, 1, 5; event 0 is signal
+    assert counts == {"signal": {"13": 1}, "passing": {"0": 1, "11": 1, "13": 1}} \
+        or counts == {"signal": {"13": 1}, "passing": {"13": 1, "11": 1, "0": 1}}
+    # a tree without the debug branch is fine
+    plain, _ = _run_match(tmp_dir, _match_defaults())
+    assert plain.error is None and "best_pdg_counts" not in plain.extra["paths"][A]
+
+
+def test_signal_match_thresholds_and_descendants_switch(tmp_dir):
+    # event 1 is 20% the primary's, 60% the family's
+    out = lambda **kw: _run_match(tmp_dir, _match_defaults(**kw))[0].metrics["n_triggered"]
+    assert out() == 2
+    assert out(include_descendants=1) == 3          # event 1 (A, 0.6) joins
+    assert out(min_hit_fraction=0.9) == 1           # event 0 (0.8) drops
+    assert out(min_hit_fraction=0.2) == 3           # event 1 (0.2 of the primary) joins
+    assert out(min_calo_energy_fraction=0.9) == 1   # event 2 (0.8) drops
+    assert out(include_descendants=1, min_calo_energy_fraction=0.4) == 4  # event 3 (0.4)
+
+
+def test_signal_match_denominator_paths_and_primary_hits(tmp_dir):
+    run = lambda **kw: _run_match(tmp_dir, _match_defaults(**kw))[0]
+    # only events the earlier path accepted: 0, 1, 2, 5
+    sel = run(denominator_paths="Digitize:TriggerableLHPath")
+    assert sel.error is None, sel.error
+    m = sel.metrics
+    assert (m["n_events"], m["n_input_events"]) == (4, 6)
+    assert (m["n_triggered"], m["n_triggered_any"]) == (2, 4)
+    # the per-path counts are over the same denominator
+    assert sel.extra["paths"]["calo_photon"]["passed"] == 1
+    assert sel.extra["paths"]["calo_photon"]["passed_all_events"] == 2
+    # at least 5 primary straw hits drops events 2 (3 hits) and 3 (0)
+    m = run(min_primary_straw_hits=5).metrics
+    assert (m["n_events"], m["n_triggered"], m["n_triggered_any"]) == (4, 1, 3)
+    # both
+    m = run(min_primary_straw_hits=5, denominator_paths="Digitize:TriggerableLHPath").metrics
+    assert (m["n_events"], m["n_triggered"], m["n_triggered_any"]) == (3, 1, 3)
+    # a path the analyzer did not record is a plain error
+    missing = run(denominator_paths="Digitize:NoSuchPath")
+    assert missing.error is None or "sel_NoSuchPath" in missing.error
+    assert "sel_NoSuchPath" in (missing.error or "")
+
+
+def test_denominator_paths_are_checked():
+    assert teff.parse_denominator_paths("") == []
+    assert teff.parse_denominator_paths("Digitize:A | Digitize:B") == ["Digitize:A", "Digitize:B"]
+    for bad in ("TriggerableLHPath", "Digitize:A|Other:A", "Digi tize:A", "a:b:c"):
+        try:
+            teff.parse_denominator_paths(bad)
+        except trig.TriggerError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+
+
+def test_signal_match_cross_check_refuses_a_tree_from_another_job(tmp_dir):
+    # TrigReport says cpr_ passed twice; the tree flags it once
+    outcome, _ = _run_match(tmp_dir, _match_defaults(), report=_match_report((3, 2, 2)))
+    assert outcome.metrics is None
+    assert "cpr_TrkDe_80m70p" in outcome.error and "TrigReport" in outcome.error
+    # and a tree with a different number of events than the job processed
+    short = trig.TrigReport(n_events=7, n_passed=5, paths=_match_report().paths)
+    outcome, _ = _run_match(tmp_dir, _match_defaults(), report=short)
+    assert "6 entries" in outcome.error and "7 events" in outcome.error
+
+
+def test_signal_match_off_is_the_event_level_trigreport_count(tmp_dir):
+    report = trig.parse_trig_report(SAMPLE_TRIGGER_STDOUT)
+    outcome, calls = _run_match(tmp_dir, _match_defaults(require_signal_match=0),
+                                report=report)
+    assert calls["mc_match"] is None
+    assert outcome.metrics == efficiency_metrics(report)
+    m = outcome.metrics
+    assert m["efficiency"] == m["efficiency_any"] and m["n_triggered"] == 182
+    assert m["n_input_events"] == m["n_events"] == 200
+    assert outcome.extra["paths"]["cpr_TrkDe_80m70p"]["passed"] == 40
+    # the truth-dependent denominator needs the tree
+    for change in ({"denominator_paths": "Digitize:TriggerableLHPath"},
+                   {"min_primary_straw_hits": 3}):
+        refused, _ = _run_match(tmp_dir, _match_defaults(require_signal_match=0, **change))
+        assert "require_signal_match" in refused.error
+
+
+def test_signal_match_parameters_and_summary():
+    spec = teff.SPEC
+    params = {p.name: p for p in spec.parameters}
+    assert {n: params[n].default for n in (
+        "require_signal_match", "min_hit_fraction", "min_calo_energy_fraction",
+        "include_descendants", "denominator_paths", "min_primary_straw_hits",
+        "primary_particle_tag", "straw_digi_mc_tag", "calo_shower_sim_tag")} == {
+        "require_signal_match": 1, "min_hit_fraction": 0.5,
+        "min_calo_energy_fraction": 0.5, "include_descendants": 1,
+        "denominator_paths": "", "min_primary_straw_hits": 0,
+        "primary_particle_tag": "compressDigiMCs",
+        "straw_digi_mc_tag": "compressDigiMCs",
+        "calo_shower_sim_tag": "compressDigiMCs"}
+    assert "makeSD" in params["straw_digi_mc_tag"].description
+    # the rate and timing jobs take none of it
+    from tools.analyses import trigger_rate, trigger_timing
+    for other in (trigger_rate.SPEC, trigger_timing.SPEC):
+        assert not {p.name for p in other.parameters} & {"require_signal_match",
+                                                         "straw_digi_mc_tag"}
+    # a summary mentions the any-fire count only when it differs
+    m = {name: 1.0 for name in spec.metrics}
+    assert "fired on anything" not in spec.summarize(m)
+    assert "fired on anything" in spec.summarize({**m, "n_triggered_any": 3.0})
+
+
+def test_job_fcl_adds_the_match_analyzer_only_when_asked(tmp_dir):
+    base = Path(tmp_dir) / "base.fcl"
+    base.write_text('#include "mu2e-trig-config/test/timingTest.fcl"\n')
+    paths = [("apr_TrkDe_80m70p", 1), ("calo_photon", 5)]
+    config = trig.MCMatchConfig("compressDigiMCs", "makeSD", "compressDigiMCs",
+                                ("Digitize:TriggerableLHPath",))
+    text = trig.job_fcl_text(paths, base, leading_paths=["TriggerablePath"],
+                             mc_match=config)
+    a = "physics.analyzers.trigMCMatch"
+    assert f"{a}.module_type : TriggerMCMatch" in text
+    assert f'{a}.primaryParticleTag : "compressDigiMCs"' in text
+    assert f'{a}.strawDigiMCTag : "makeSD"' in text
+    assert f'{a}.caloShowerSimTag : "compressDigiMCs"' in text
+    # the requested paths, not the leading one
+    assert f'{a}.triggerPaths : [ "apr_TrkDe_80m70p", "calo_photon" ]' in text
+    assert f'{a}.selectionPaths : [ "Digitize:TriggerableLHPath" ]' in text
+    assert "physics.end_paths : [ trigMCMatchEndPath ]" in text
+    assert "physics.trigMCMatchEndPath : [ trigMCMatch ]" in text
+    assert f'services.TFileService.fileName : "{trig.MC_MATCH_FILE}"' in text
+    bare = trig.MCMatchConfig("compressDigiMCs", "compressDigiMCs")
+    text = trig.job_fcl_text(paths, base, mc_match=bare)
+    assert "caloShowerSimTag" not in text and "selectionPaths" not in text
+    # timing and rate jobs keep the plain fcl
+    plain = trig.job_fcl_text(paths, base)
+    assert "TriggerMCMatch" not in plain and "TFileService" not in plain
+    for bad in ('bad"tag', "a b", ""):
+        try:
+            trig.MCMatchConfig(bad, "x")
+        except trig.TriggerError:
+            continue
+        raise AssertionError(f"accepted tag {bad!r}")
+
+
+def test_match_job_probes_for_the_module_and_runs_it(tmp_dir):
+    outdir = Path(tmp_dir)
+    config = trig.MCMatchConfig("compressDigiMCs", "compressDigiMCs")
+    context = RunContext(input_paths=[], outdir=outdir, timeout_s=1,
+                         params={"trigger_paths": "apr_TrkDe_80m70p, calo_photon"})
+
+    def no_module(module_type, outdir):
+        raise trig.ModuleProbeError(f"mu2e --print-description {module_type} failed")
+
+    def must_not_run(**kwargs):
+        raise AssertionError("the job ran without the module")
+    with _patched(trig, module_description=no_module, run_mu2e_job=must_not_run):
+        refused = trig.run_trigger_job(context, mc_match=config)
+    assert "TriggerMCMatch" in refused.error and "ArtAnalysis" in refused.error
+    assert "require_signal_match=false" in refused.error
+    assert not (outdir / trig.JOB_FCL_NAME).exists()
+
+    # art exits 0 for an unknown module: only the banner and a message come back
+    with _patched(trig, module_description=lambda *a, **k: "banner\nNoSuch did not match any plugin.",
+                  run_mu2e_job=must_not_run):
+        unknown = trig.run_trigger_job(context, mc_match=config)
+    assert "require_signal_match=false" in unknown.error
+
+    # present: the job runs with the analyzer in its fcl; without matching it
+    # is neither probed nor added
+    ran = []
+
+    def fake_job(**kwargs):
+        ran.append(kwargs["fcl"].read_text())
+        return types.SimpleNamespace(
+            returncode=0, timed_out=False, failed=False, file_list_path=None,
+            stdout=SAMPLE_TRIGGER_STDOUT, log_path=outdir / "mu2e.log")
+    with _patched(trig, module_description=lambda *a, **k: "    module_type: \x1b[1mTriggerMCMatch\x1b[0m (or x)",
+                  run_mu2e_job=fake_job):
+        result = trig.run_trigger_job(context, mc_match=config)
+    assert isinstance(result, trig.TriggerRun) and "TriggerMCMatch" in ran[0]
+    with _patched(trig, module_description=no_module, run_mu2e_job=fake_job):
+        result = trig.run_trigger_job(context)
+    assert isinstance(result, trig.TriggerRun) and "TriggerMCMatch" not in ran[1]
+
+
+def test_jobs_never_inherit_a_pyenv_environment():
+    from tools.mu2e_job import official_job_env
+    ana = "/cvmfs/x/env/ana/2.8.0"
+    base = {"CONDA_PREFIX": ana, "pyenv_NAME": "ana", "HOME": "/h",
+            "PATH": f"{ana}/bin:/cvmfs/x/bin:/usr/bin",
+            "LD_LIBRARY_PATH": f"{ana}/lib:/cvmfs/x/lib",
+            "PYTHONPATH": f"{ana}/lib/python3.12/site-packages:/cvmfs/x/python",
+            "CURL_CA_BUNDLE": f"{ana}/ssl/cacert.pem", "CLING_PREBUILT_MODULE_PATH": "m",
+            "BASH_FUNC_python%%": "() { setup_mu2e_python_env; }",
+            "BASH_FUNC_other%%": "() { :; }", "OPENBLAS_NUM_THREADS": "1"}
+    env = official_job_env(base)
+    assert env["PATH"] == "/cvmfs/x/bin:/usr/bin"
+    assert env["LD_LIBRARY_PATH"] == "/cvmfs/x/lib"
+    assert env["PYTHONPATH"] == "/cvmfs/x/python"
+    assert env["HOME"] == "/h" and env["OPENBLAS_NUM_THREADS"] == "1"
+    assert env["BASH_FUNC_other%%"]
+    assert not [k for k in env if k.startswith(("CONDA_", "pyenv_", "CLING_"))
+                or k in ("CURL_CA_BUNDLE", "BASH_FUNC_python%%")]
+    assert official_job_env({"A": "b"}) == {"A": "b"}
 
 
 def main() -> int:

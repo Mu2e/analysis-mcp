@@ -41,7 +41,8 @@ from pathlib import Path
 import numpy as np
 
 from ..mu2e_env import current as current_env
-from ..mu2e_job import JobOutcome, run_mu2e_job
+from ..mu2e_job import (JobOutcome, ModuleProbeError, module_description,
+                        run_mu2e_job)
 from ..spec import FCL_DIR, ParamSpec, RunContext, RunOutcome
 
 FCL = FCL_DIR / "trigger.fcl"
@@ -126,9 +127,63 @@ def parse_leading_paths(text: str) -> list[str]:
     return names
 
 
+# The signal-matching analyzer (ArtAnalysis TriggerMCMatch): its tree is
+# `<label>/events`, one entry per event (contract in the analyzer's source).
+MC_MATCH_MODULE = "TriggerMCMatch"
+MC_MATCH_LABEL = "trigMCMatch"
+MC_MATCH_FILE = "triggerMCMatch.root"
+MC_MATCH_TREE = f"{MC_MATCH_LABEL}/events"
+_TAG = re.compile(r"^[A-Za-z0-9_]+(:[A-Za-z0-9_]*){0,2}$")
+
+
+@dataclass(frozen=True)
+class MCMatchConfig:
+    """How the TriggerMCMatch analyzer is added to the job.
+
+    `selection_paths` are the analyzer's 'Process:Path' entries (the
+    denominator's paths); `calo_shower_sim_tag` "" leaves the optional tag
+    out, so calo objects get no truth energies.
+    """
+
+    primary_particle_tag: str
+    straw_digi_mc_tag: str
+    calo_shower_sim_tag: str = ""
+    selection_paths: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        for name in ("primary_particle_tag", "straw_digi_mc_tag",
+                     "calo_shower_sim_tag"):
+            value = getattr(self, name)
+            if not (value == "" and name == "calo_shower_sim_tag") \
+                    and not _TAG.match(value):
+                raise TriggerError(f"{name} '{value}' is not an art InputTag "
+                                   "(label[:instance[:process]])")
+
+    def fcl_lines(self, paths: list[tuple[str, int]]) -> list[str]:
+        """The analyzer, its end path and its output file, for the job fcl."""
+        a = f"physics.analyzers.{MC_MATCH_LABEL}"
+        lines = [
+            f'{a}.module_type : {MC_MATCH_MODULE}',
+            f'{a}.primaryParticleTag : "{self.primary_particle_tag}"',
+            f'{a}.strawDigiMCTag : "{self.straw_digi_mc_tag}"',
+        ]
+        if self.calo_shower_sim_tag:
+            lines.append(f'{a}.caloShowerSimTag : "{self.calo_shower_sim_tag}"')
+        lines.append(f'{a}.triggerPaths : [ '
+                     + ", ".join(f'"{name}"' for name, _ in paths) + " ]")
+        if self.selection_paths:
+            lines.append(f'{a}.selectionPaths : [ '
+                         + ", ".join(f'"{e}"' for e in self.selection_paths) + " ]")
+        lines += [f"physics.{MC_MATCH_LABEL}EndPath : [ {MC_MATCH_LABEL} ]",
+                  f"physics.end_paths : [ {MC_MATCH_LABEL}EndPath ]",
+                  f'services.TFileService.fileName : "{MC_MATCH_FILE}"']
+        return lines
+
+
 def job_fcl_text(paths: list[tuple[str, int]], base: Path = FCL, *,
                  base_fcl: str = "", overrides: str = "",
-                 leading_paths: list[str] = ()) -> str:
+                 leading_paths: list[str] = (),
+                 mc_match: MCMatchConfig | None = None) -> str:
     """The run's fcl: the base, any overrides, then the requested paths and prescales.
 
     `base_fcl` replaces the shipped base's `#include` (the timing test's menu)
@@ -140,6 +195,11 @@ def job_fcl_text(paths: list[tuple[str, int]], base: Path = FCL, *,
     `leading_paths` are put first in `physics.trigger_paths`, with no
     prescale, for a base whose output needs one (a re-digitization's
     TriggerablePath).
+
+    `mc_match` adds the TriggerMCMatch analyzer in an end path of its own,
+    reading the requested paths' results (never the leading ones), and sets
+    the job's TFileService file for its tree. It replaces the end paths a
+    custom base may define.
 
     The prescale is set for both spill modes, so it holds whichever the input
     is marked as.
@@ -163,6 +223,9 @@ def job_fcl_text(paths: list[tuple[str, int]], base: Path = FCL, *,
             f"{{ eventMode: OnSpill prescale: {prescale} }}, "
             f"{{ eventMode: OffSpill prescale: {prescale} }} ]"
         )
+    if mc_match is not None:
+        lines += ["# --- signal matching (TriggerMCMatch) ---",
+                  *mc_match.fcl_lines(paths)]
     return "\n".join(lines) + "\n"
 
 
@@ -463,8 +526,34 @@ class TriggerRun:
     extra: dict
 
 
-def run_trigger_job(context: RunContext) -> TriggerRun | RunOutcome:
+def probe_mc_match(outdir: Path) -> str | None:
+    """None if the configured environment has TriggerMCMatch, else why not.
+
+    `mu2e --print-description` exits 0 for an unknown module too (printing
+    only "did not match any plugin"), so the text must name the module.
+    """
+    try:
+        text = module_description(MC_MATCH_MODULE, outdir)
+        found = re.search(rf"module_type:.*{MC_MATCH_MODULE}", text) is not None
+        why = "it is not a module there"
+    except ModuleProbeError as exc:
+        found, why = False, str(exc)
+    if found:
+        return None
+    return (f"signal matching needs {MC_MATCH_MODULE} (ArtAnalysis), which "
+            f"is not in {current_env().describe()}: {why}. Run in an "
+            f"environment that has it (e.g. a work area built on the "
+            f"ArtAnalysis branch that adds it, passed as --work-area), or "
+            "set require_signal_match=false for the event-level count of "
+            "any trigger firing")
+
+
+def run_trigger_job(context: RunContext, *,
+                    mc_match: MCMatchConfig | None = None) -> TriggerRun | RunOutcome:
     """Write the run's fcl, run it, and parse the TrigReport.
+
+    `mc_match` also runs the TriggerMCMatch analyzer (probed for first; its
+    tree is MC_MATCH_FILE in the output directory).
 
     Returns a RunOutcome carrying the error when anything fails, so a runner
     can hand it straight back.
@@ -477,11 +566,17 @@ def run_trigger_job(context: RunContext) -> TriggerRun | RunOutcome:
         return RunOutcome(error=str(exc))
     overrides = context.params.get("fcl_overrides", "")
     context.outdir.mkdir(parents=True, exist_ok=True)
+    if mc_match is not None:
+        problem = probe_mc_match(context.outdir)
+        if problem:
+            return RunOutcome(error=problem)
     fcl = context.outdir / JOB_FCL_NAME
     fcl.write_text(job_fcl_text(paths, base_fcl=base_fcl, overrides=overrides,
-                                leading_paths=leading), encoding="utf-8")
-    # A stale database must not pass for this run's.
+                                leading_paths=leading, mc_match=mc_match),
+                   encoding="utf-8")
+    # A stale database or tree must not pass for this run's.
     (context.outdir / TIMING_DB_NAME).unlink(missing_ok=True)
+    (context.outdir / MC_MATCH_FILE).unlink(missing_ok=True)
 
     job = run_mu2e_job(
         fcl=fcl,

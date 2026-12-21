@@ -8,6 +8,7 @@ a Musing, or a code tarball — is `mu2e_env`'s business; this module asks it
 for the commands and for where the fcl lives.
 """
 
+import os
 import re
 import shlex
 import subprocess
@@ -39,6 +40,48 @@ class JobOutcome:
 
     def stdout_tail(self, lines: int = 20) -> str:
         return "\n".join((self.stdout + self.stderr).splitlines()[-lines:])
+
+
+# Variables a pyenv (conda) environment exports; named ones are dropped, and
+# every path list loses its entries under the pyenv's prefix.
+_PYENV_VARS = ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "FONTCONFIG_FILE",
+               "JUPYTER_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "TERMINFO",
+               "TF_CPP_MIN_LOG_LEVEL", "ZFIT_DISABLE_TF_WARNINGS",
+               "MKL_INTERFACE_LAYER", "GSETTINGS_SCHEMA_DIR", "XML_CATALOG_FILES",
+               "VIRTUAL_ENV", "PS1")
+_PYENV_PREFIXES = ("CONDA_", "_CONDA_", "pyenv_", "GSETTINGS_SCHEMA_DIR_",
+                   "CLING_")
+_PYENV_FUNCTIONS = ("setup_mu2e_python_env", "conda", "mamba", "jupyter", "pip",
+                    "python")
+
+
+def official_job_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """`base` (default os.environ) without a pyenv environment.
+
+    mu2e must run only under the official Mu2e setup, never with a pyenv
+    (ana, rootana) active or inherited: its PATH, LD_LIBRARY_PATH and
+    PYTHONPATH entries and compiler variables would leak into the job. The
+    server itself may run under `ana`, so every job gets the environment
+    with the pyenv's variables, exported shell functions and path entries
+    taken out.
+    """
+    env = dict(os.environ if base is None else base)
+    prefix = env.get("CONDA_PREFIX", "").rstrip("/")
+    for name in list(env):
+        if (name in _PYENV_VARS or name.startswith(_PYENV_PREFIXES)
+                or name in (f"BASH_FUNC_{f}%%" for f in _PYENV_FUNCTIONS)):
+            del env[name]
+    if prefix:
+        for name, value in list(env.items()):
+            if ":" in value or value == prefix or value.startswith(prefix + "/"):
+                kept = [e for e in value.split(":")
+                        if e != prefix and not e.startswith(prefix + "/")]
+                if len(kept) != len(value.split(":")):
+                    if kept:
+                        env[name] = ":".join(kept)
+                    else:
+                        del env[name]
+    return env
 
 
 def _as_text(value: str | bytes | None) -> str:
@@ -163,6 +206,7 @@ def run_mu2e_job(
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            env=official_job_env(),
         )
         stdout, stderr, returncode, timed_out = (
             proc.stdout, proc.stderr, proc.returncode, False,
@@ -223,7 +267,7 @@ def module_description(module_type: str, outdir: Path, *, env: Mu2eEnv | None = 
         try:
             proc = subprocess.run(["bash", "-lc", script, "_", module_type, str(outdir)],
                                   cwd=outdir, capture_output=True, text=True,
-                                  timeout=timeout_s)
+                                  timeout=timeout_s, env=official_job_env())
         except subprocess.TimeoutExpired:
             raise ModuleProbeError(f"mu2e --print-description {module_type} "
                                    f"timed out after {timeout_s}s") from None

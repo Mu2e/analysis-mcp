@@ -107,6 +107,18 @@ python3 -m analysis_mcp_server --transport stdio [--work-area DIR | --musing 'Si
   TimeTracker sqlite database, not stdout: an event's time is the sum of its
   module times without the data fetch (`FETCH_MODULE_TYPES`, i.e. Prefetch;
   the source is timed apart), and the first event (DB setup) is skipped.
+- **`trigger_efficiency` signal matching needs `TriggerMCMatch`**, an
+  ArtAnalysis module only in work areas built with that branch (no Musing
+  yet). `trigger.probe_mc_match` checks (`mu2e_job.module_description`) and
+  returns an actionable error; `require_signal_match=0` is the old event-level
+  count and must keep working anywhere. The tree's branches and the decision
+  rule are the analyzer's contract: change `trigger_efficiency.signal_fired`
+  and the analyzer together. A re-digitizing `base_fcl` makes its own
+  StrawDigiMCs (`makeSD`), so the caller must set `straw_digi_mc_tag`, or the
+  hit indices point at the wrong digis (watch `match_summary`). The analyzer
+  gets its own end path and `TFileService` file, so a base that defines
+  `physics.end_paths` is replaced. The trigger-rate and timing jobs must
+  never include it.
 - **OccupancyAna is in Offline only after PR #2070** (merged 2026-10-28, in no
   Musing release yet), so `occupancy_digi` / `occupancy_reco` need a work area
   built on it. They share `tools/analyses/occupancy.py` (per-run fcl, summary
