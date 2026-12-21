@@ -8435,18 +8435,6 @@ def test_signal_match_cross_check_refuses_a_tree_from_another_job(tmp_dir):
     assert "6 entries" in outcome.error and "7 events" in outcome.error
 
 
-def test_signal_match_reads_the_modules_summary_line(tmp_dir):
-    line = "TriggerMCMatch summary: events 6 hits 400 index_mismatches 2\n"
-    assert teff.parse_match_summary("noise\n" + line)["hits"] == 400
-    assert teff.parse_match_summary("no summary") is None
-    ok, _ = _run_match(tmp_dir, _match_defaults(), stdout=line)
-    assert ok.extra["match_summary"]["index_mismatches"] == 2
-    assert "warning" not in ok.extra
-    bad, _ = _run_match(tmp_dir, _match_defaults(),
-                        stdout="TriggerMCMatch summary: events 6 hits 400 index_mismatches 40\n")
-    assert bad.error is None and "straw_digi_mc_tag" in bad.extra["warning"]
-
-
 def test_signal_match_off_is_the_event_level_trigreport_count(tmp_dir):
     report = trig.parse_trig_report(SAMPLE_TRIGGER_STDOUT)
     outcome, calls = _run_match(tmp_dir, _match_defaults(require_signal_match=0),

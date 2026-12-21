@@ -600,9 +600,9 @@ so the base is copied in rather than included.
   - *Tags.* `primary_particle_tag`, `straw_digi_mc_tag` and
     `calo_shower_sim_tag` default to `compressDigiMCs` (MDC2025 dig files). A
     re-digitizing `base_fcl` makes its own StrawDigiMCs, so set
-    `straw_digi_mc_tag` to `makeSD` then; the module's endJob line
-    (`index_mismatches`) is parsed into `metadata.match_summary` and a
-    warning is added if over 1% of the hits point at the wrong straw.
+    `straw_digi_mc_tag` to `makeSD` then; the module stops the job
+    if a straw hit does not match its StrawDigiMC or the primaries and the
+    straw hits are in different SimParticle collections.
     `calo_shower_sim_tag=""` leaves the calo truth out.
   - *Checks.* Each path's flags in the tree must sum to its TrigReport pass
     count (and there must be one entry per event), else the run is an error.

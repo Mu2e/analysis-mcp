@@ -44,11 +44,6 @@ TRACK_TYPES = (1, 2, 3)
 CALO_TYPE = 4
 UNMATCHABLE_TYPES = (0, 5, 6)      # no straw hits or calo energy to match
 
-# endJob: events, straw hits matched, hits whose index pointed at the wrong StrawId
-_SUMMARY_LINE = re.compile(
-    r"TriggerMCMatch summary: events (\d+) hits (\d+) index_mismatches (\d+)")
-MISMATCH_WARN_FRACTION = 0.01
-
 _SELECTION_ENTRY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*:[A-Za-z][A-Za-z0-9_]*$")
 
 EVENT_BRANCHES = ("nprim", "prim_nsh", "prim_nsh_fam", "prim_calo_e",
@@ -242,16 +237,6 @@ def cross_check(data: dict[str, np.ndarray], report: TrigReport,
     return None
 
 
-def parse_match_summary(stdout: str) -> dict[str, float] | None:
-    """The analyzer's endJob line, or None if it did not print one."""
-    found = _SUMMARY_LINE.search(stdout)
-    if found is None:
-        return None
-    events, hits, mismatches = map(int, found.groups())
-    return {"events": events, "hits": hits, "index_mismatches": mismatches,
-            "index_mismatch_fraction": mismatches / hits if hits else 0.0}
-
-
 # --- running it ---------------------------------------------------------------
 
 def run(context: RunContext) -> RunOutcome:
@@ -291,15 +276,6 @@ def run(context: RunContext) -> RunOutcome:
         return RunOutcome(metrics=efficiency_metrics(result.report),
                           log_path=result.job.log_path, extra=extra)
 
-    summary = parse_match_summary(result.job.stdout)
-    if summary is not None:
-        extra["match_summary"] = summary
-        if summary["index_mismatch_fraction"] > MISMATCH_WARN_FRACTION:
-            extra["warning"] = (
-                f"{summary['index_mismatches']} of {summary['hits']} straw hits "
-                "pointed at a StrawDigiMC of a different straw: the matching is "
-                "unreliable. straw_digi_mc_tag probably names the wrong "
-                "collection (a re-digitizing base_fcl makes its own, 'makeSD')")
     tree_file = context.outdir / MC_MATCH_FILE
     if not tree_file.exists():
         extra["stdout_tail"] = result.job.stdout_tail()
@@ -406,8 +382,8 @@ def match_params() -> tuple[ParamSpec, ...]:
                 "InputTag of the StrawDigiMCs the trigger's straw hits point "
                 f"into. Default '{DEFAULT_STRAW_DIGI_MC_TAG}'. A base_fcl that "
                 "re-digitizes makes its own, 'makeSD': set it then, or the hit "
-                "indices point at the wrong digis (the job reports index "
-                "mismatches)."),
+                "indices point at the wrong digis (the module then stops the "
+                "job)."),
             default=DEFAULT_STRAW_DIGI_MC_TAG, kind="text"),
         ParamSpec(
             name="calo_shower_sim_tag",
