@@ -19,7 +19,8 @@ from .fullsim import cosmics
 from .fullsim.cuts import CutError
 from .fullsim.eventntuple import EventNtupleError
 from .fullsim.sensitivity import (FullsimError, parse_window, reduce_file,
-                                  selection_differences, selection_settings)
+                                  selection_cut_set, selection_differences,
+                                  selection_settings)
 
 METRICS = ("shape_factor", "shape_factor_rel_err", "n_tracks_count",
            "n_tracks_p", "n_files", "n_events")
@@ -39,7 +40,7 @@ def run(context: RunContext) -> RunOutcome:
             cosmics.dataset_groups(list(context.input_paths)),
             lambda path: reduce_file(path, sel["cuts"], sel["trkqual_min"],
                                      sel["trkpid_min"], sel["trigger_paths"],
-                                     sel["cut_set"], sel["tandip_window"]))
+                                     selection_cut_set(sel)))
         ev = sample["ev"]
         in_count = (cosmics.cosmic_counts(ev, sel["time_window"])
                     & cosmics.in_window(ev["p"], count_window))
