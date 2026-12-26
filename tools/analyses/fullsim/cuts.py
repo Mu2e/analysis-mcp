@@ -176,11 +176,12 @@ def _at_all(at_surface, condition):
 
 def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
               trkpid_min: float | None = None, triggers=DEFAULT_TRIGGERS,
-              cut_set: str = CUT_SET) -> dict:
+              cut_set: str = CUT_SET, tandip_window=None) -> dict:
     """name -> track-level boolean mask for every cut, in cut order, with
     `cut_set`'s thresholds (`trkqual_min`/`trkpid_min` override its two
-    MVA thresholds when given). `triggers`: the paths or_trigger accepts
-    (any of them), as read by read_eventntuple. A cut whose branch the
+    MVA thresholds and `tandip_window` its pz_over_pt window when given).
+    `triggers`: the paths or_trigger accepts (any of them), as read by
+    read_eventntuple. A cut whose branch the
     data lacks (trk.tsdainter, or the loop-helix rad for within_d0) is left
     out; apply_cuts refuses it if it is active."""
     import awkward as ak
@@ -188,6 +189,7 @@ def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
     cs = get_cut_set(cut_set)
     trkqual_min = cs.trkqual_min if trkqual_min is None else trkqual_min
     trkpid_min = cs.trkpid_min if trkpid_min is None else trkpid_min
+    tandip_lo, tandip_hi = cs.tandip_window if tandip_window is None else tandip_window
 
     trk = data["trk"]
     segs = data["trkfit"]["trksegs"]
@@ -252,7 +254,7 @@ def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
                             & ak.broadcast_arrays(has_calo, pdg)[0])
     # A track with no front segment has no tan(dip), and fails.
     tandip = ak.fill_none(ak.firsts(lh["tanDip"][at_front], axis=-1), -100.0)
-    masks["pz_over_pt"] = (cs.tandip_window[0] < tandip) & (tandip < cs.tandip_window[1])
+    masks["pz_over_pt"] = (tandip_lo < tandip) & (tandip < tandip_hi)
     # The stored d0 is unsigned; pyfitter (as Mu2eEvtAna Track_t::D0Front)
     # uses the signed maxr - 2|rad| at the first front segment. A track with
     # no front segment fails.

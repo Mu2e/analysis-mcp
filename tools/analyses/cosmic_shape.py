@@ -39,7 +39,7 @@ def run(context: RunContext) -> RunOutcome:
             cosmics.dataset_groups(list(context.input_paths)),
             lambda path: reduce_file(path, sel["cuts"], sel["trkqual_min"],
                                      sel["trkpid_min"], sel["trigger_paths"],
-                                     sel["cut_set"]))
+                                     sel["cut_set"], sel["tandip_window"]))
         ev = sample["ev"]
         in_count = (cosmics.cosmic_counts(ev, sel["time_window"])
                     & cosmics.in_window(ev["p"], count_window))

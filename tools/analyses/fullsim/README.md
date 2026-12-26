@@ -102,6 +102,7 @@ and is refused.
 | `trigger_paths` | `apr_TrkDe_80m70p, cpr_TrkDe_80m70p` | Paths for `or_trigger`: an event passes if any of them fired. With or without the `trig_` prefix. A path the file does not record is an error that lists the ones it does. |
 | `enable_cuts`, `disable_cuts` | empty | Comma-separated cut names to add to or drop from the default set. An unknown name is an error that lists the known ones. |
 | `trkqual_min`, `trkpid_min` | -1 (the cut set's) | Thresholds of `good_trkqual` and `good_trkpid`: 0.145, 0.574 for `run1a_v01`. |
+| `tandip_min`, `tandip_max` | -1 (the cut set's) | The edges of `pz_over_pt`'s tan(dip) window: 0.56, 0.8787 for `run1a_v01`. They suit the standard target position: the CE of a target moved toward the tracker start in a lower field and arrive at lower tan(dip). Give `cosmic_rate` the same window, and reconstruct its cosmics with the target at the same position too: `has_st` and `st_boundary` extrapolate the track to the target of the job's geometry, so a rate measured at the standard position is too low for a moved target. `cut_mode` `optimize` starts its search from the cut set's window either way. |
 
 ### Cuts
 

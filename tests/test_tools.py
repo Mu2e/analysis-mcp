@@ -3133,6 +3133,7 @@ def test_fullsim_run1a_v01_default_selection_is_pinned():
     """A version never changes: an edit to any of this needs a new version."""
     assert fs_sens.default_selection("run1a_v01") == {
         "cut_set": "run1a_v01", "trkqual_min": 0.145, "trkpid_min": 0.574,
+        "tandip_window": [0.56, 0.8787],
         "cuts": ["has_a_track", "is_good_track", "has_trk_front_seg",
                  "is_reco_electron_or_positron", "has_downstream",
                  "charge_selection", "or_trigger", "upstream_veto",
@@ -3152,6 +3153,45 @@ def test_fullsim_run1a_v01_default_selection_is_pinned():
         assert "run1a_v01" in str(exc), exc
     else:
         raise AssertionError("run1a_tsda was accepted")
+
+
+def test_fullsim_tandip_window_can_be_moved_without_a_new_cut_set():
+    """The cut set's pitch window suits the standard target position; a moved
+    target's CE arrive at other tan(dip) (tandip_min, tandip_max)."""
+    def seg0(tandip):
+        return [_seg(0, tandip=tandip), _seg(1), _seg(100), _seg(104)]
+    data = _eventntuple([{"tracks": [_track(segs=seg0(t))]}
+                         for t in (0.30, 0.50, 0.60, 0.70)])
+
+    def kept(window):
+        masks = fs_cuts.cut_masks(data, "minus", tandip_window=window)
+        return [bool(m[0]) for m in masks["pz_over_pt"]]
+    assert kept(None) == [False, False, True, True]          # 0.56-0.8787
+    assert kept((0.40, 0.65)) == [False, True, True, False]
+    active = fs_cuts.active_cuts("", "")
+    reduced = fs_sens.reduce_data(data, active, fs_cuts.TRKQUAL_MIN, fs_cuts.TRKPID_MIN,
+                                  tandip_window=(0.2, 0.65))
+    assert reduced["event"].tolist() == [0, 1, 2]
+
+    defaults = {p.name: p.default for p in fs_sens.SPEC.parameters}
+    def window(**kw):
+        return fs_sens.selection_settings({**defaults, **kw})["tandip_window"]
+    assert window() == [0.56, 0.8787]                        # negative: the cut set's
+    assert window(tandip_min=0.2) == [0.2, 0.8787]
+    assert window(tandip_min=0.0, tandip_max=0.65) == [0.0, 0.65]
+    moved = fs_sens.selection_settings({**defaults, "tandip_max": 0.65})
+    assert fs_sens.selection_differences(moved) == ["tandip_window"]
+    for bad in ({"tandip_max": 0.5}, {"tandip_min": 0.9}, {"tandip_min": 0.6, "tandip_max": 0.6}):
+        try:
+            window(**bad)
+        except fs_sens.FullsimError as exc:
+            assert "tandip_min" in str(exc) and "tandip_max" in str(exc), exc
+        else:
+            raise AssertionError(f"{bad} was accepted")
+    # cosmic_rate counts with the same window
+    from tools.analyses import cosmic_rate
+    names = {p.name for p in cosmic_rate.SPEC.parameters}
+    assert {"tandip_min", "tandip_max"} <= names
 
 
 def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():
@@ -3607,7 +3647,8 @@ def _reduce_by_file(evs):
     def read(path, triggers):
         return {"path": Path(path)}
 
-    def reduce(data, active, trkqual_min, trkpid_min, triggers, cut_set):
+    def reduce(data, active, trkqual_min, trkpid_min, triggers, cut_set,
+               tandip_window=None):
         return evs.get(data["path"].name, _sel([]))
     return read, reduce
 
@@ -3639,7 +3680,8 @@ def test_fullsim_measure_cosmics_uses_the_ce_cuts_window_and_stored_livetime(tmp
     read, reduce = _reduce_by_file({paths[0].name: ev})
     seen = {}
 
-    def reduce_seen(data, active, trkqual_min, trkpid_min, triggers, cut_set):
+    def reduce_seen(data, active, trkqual_min, trkpid_min, triggers, cut_set,
+                    tandip_window=None):
         seen["thresholds"] = (trkqual_min, trkpid_min, cut_set)
         return reduce(data, active, trkqual_min, trkpid_min, triggers, cut_set)
     params = _cosmic_params(paths[0].parent)
@@ -3731,7 +3773,7 @@ def test_fullsim_measured_cosmic_values_reach_the_window(tmp_dir):
     per_bin = 0.05
 
     def fake(params, names, active, triggers, time_window, onspill, tq, tp, cut_set,
-             presel=None):
+             presel=None, tandip_window=None):
         return {"n_files": 1, "files": ["toy.root"],
                 "livetime": 1.0, "unit": onspill, "n_eff": 1.0, "rate_rel_err": 1.0,
                 "datasets": {"toy.cosmics": {"n_files": 1, "n_subruns": 1,
@@ -7014,7 +7056,7 @@ def test_fullsim_optimize_mode_runs_and_fixed_mode_reports_minus_one(tmp_dir):
     seen = {}
 
     def fake(params, names, active, triggers, time_window, onspill, tq, tp, cut_set,
-             presel=None):
+             presel=None, tandip_window=None):
         seen["presel"] = presel
         lt = fake.livetime
         return {"n_files": 1, "files": ["toy.root"],
