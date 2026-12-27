@@ -3227,6 +3227,55 @@ def test_fullsim_cut_windows_reach_the_masks_the_table_and_the_cosmics():
         assert "cut_windows" in {p.name for p in spec.parameters}, spec
 
 
+def test_fullsim_cut_windows_reach_the_score_its_table_and_its_cosmics(tmp_dir):
+    if not CE_MIX_FILE.exists():
+        print("     (skipped: CE mix file not on disk)")
+        return
+    from tools.analyses.fullsim import normalization as norm
+    base = {"n_generated": 20000, "stopped_muons_per_pot": norm.STOPPED_MUONS_PER_POT,
+            "cosmic_source": "rate"}
+    moved = {**base, "cut_windows": "tandip=0.50:0.8787"}
+
+    def run(params):
+        return run_analysis(analysis="fullsim_sensitivity", data_file=str(CE_MIX_FILE),
+                            output_dir=tmp_dir, parameters=params)
+    std, out = run(base), run(moved)
+    assert std.status == "success" and out.status == "success", out.message
+    assert std.metadata["n_events_selected"] == 4243 < out.metadata["n_events_selected"]
+    assert out.metadata["cut_windows"]["tandip"] == [0.5, 0.8787]
+    table = (Path(tmp_dir) / "fullsim_sensitivity.log").read_text()
+    assert "0.5 < tan(dip) < 0.8787" in table, table
+    seen = {}
+
+    def fake(params, names, active, triggers, time_window, onspill, tq, tp, cut_set,
+             presel=None):
+        seen["cut_set"] = cut_set
+        raise fs_sens.FullsimError("seen")
+    with _patched(fs_sens, measure_cosmics=fake):
+        run({**moved, "cosmic_source": "toy.cosmics"})
+    assert seen["cut_set"].tandip_window == (0.5, 0.8787), seen
+
+
+def test_fullsim_cut_table_states_the_thresholds_applied():
+    params = {p.name: p.default for p in fs_sens.SPEC.parameters}
+    sel = fs_sens.selection_settings({**params, "trkqual_min": 0.4, "trkpid_min": 0.3})
+    table = fs_cuts.cut_descriptions(fs_sens.selection_cut_set(sel))
+    assert "TrkQual > 0.4 " in table["good_trkqual"], table["good_trkqual"]
+    assert "TrkPID > 0.3 " in table["good_trkpid"], table["good_trkpid"]
+
+
+def test_cosmic_rate_and_shape_count_with_cut_windows(tmp_dir):
+    """A cosmic at tan(dip) 0.50 counts only with the low limit below it."""
+    low = _track(segs=[_seg(0, tandip=0.50), _seg(1), _seg(100), _seg(104)], sims=COSMIC_SIMS)
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 100.0, [{"tracks": [_track(sims=COSMIC_SIMS)]}, {"tracks": [low]}])}
+    for analysis, key in (("cosmic_rate", "n_tracks"), ("cosmic_shape", "n_tracks_count")):
+        std = _cosmic_rate_run(tmp_dir, files, {}, analysis)
+        out = _cosmic_rate_run(tmp_dir, files, {"cut_windows": "tandip=0.45:"}, analysis)
+        assert std.error is None and out.error is None, (analysis, std.error, out.error)
+        assert (std.metrics[key], out.metrics[key]) == (1, 2), (analysis, out.metrics)
+
+
 def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():
     import awkward as ak
     data = _eventntuple([{"tracks": [_track()]}])

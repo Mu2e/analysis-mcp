@@ -254,8 +254,10 @@ def selection_settings(params: dict) -> dict:
 
 
 def selection_cut_set(sel: dict) -> CutSet:
-    """The cut set of `sel` with its cut_windows, as the masks take it."""
-    return with_windows(sel["cut_set"], sel["cut_windows"])
+    """The cut set of `sel` with its thresholds and cut_windows: every limit
+    the selection applies, for the masks and the report's cut table."""
+    return replace(with_windows(sel["cut_set"], sel["cut_windows"]),
+                   trkqual_min=sel["trkqual_min"], trkpid_min=sel["trkpid_min"])
 
 
 # --- the rates ---------------------------------------------------------------
