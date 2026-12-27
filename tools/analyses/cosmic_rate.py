@@ -30,11 +30,12 @@ from .fullsim.cuts import CutError
 from .fullsim.eventntuple import TREE_PATH, EventNtupleError
 from .fullsim.sensitivity import SPEC as SCORE_SPEC
 from .fullsim.sensitivity import (FullsimError, parse_window, reduce_file,
-                                  selection_differences, selection_settings)
+                                  selection_cut_set, selection_differences,
+                                  selection_settings)
 
 # The score's settings this analysis takes as they are.
-CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "enable_cuts",
-              "disable_cuts", "trigger_paths", "time_window")
+CUT_PARAMS = ("cut_set", "trkqual_min", "trkpid_min", "cut_windows",
+              "enable_cuts", "disable_cuts", "trigger_paths", "time_window")
 
 METRICS = (
     "cosmic_rate_per_s_per_mev", "rate_rel_err", "n_tracks", "sum_w", "n_eff",
@@ -101,7 +102,7 @@ def run(context: RunContext) -> RunOutcome:
         groups = cosmics.dataset_groups(list(context.input_paths))
         sample = cosmics.load_sample(groups, lambda path: reduce_file(
             path, sel["cuts"], sel["trkqual_min"], sel["trkpid_min"],
-            sel["trigger_paths"], sel["cut_set"]))
+            sel["trigger_paths"], selection_cut_set(sel)))
         ev = sample["ev"]
         counts = cosmics.cosmic_counts(ev, time_window)
         if own_top:

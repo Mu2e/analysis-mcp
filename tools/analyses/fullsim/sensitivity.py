@@ -60,9 +60,9 @@ from ..approx_ce_sensitivity import (COSMIC_RATE_PER_SECOND_PER_MEV,
                                      ONSPILL_SECONDS_PER_EVENT, SIGNAL_REBIN,
                                      SensitivityError, load_dio_spectrum,
                                      scan_signal_box)
-from .cuts import (CUT_ORDER, CUT_SET, CUT_SETS, CutError, active_cuts,
+from .cuts import (CUT_ORDER, CUT_SET, CUT_SETS, CutError, CutSet, active_cuts,
                    apply_cuts, cut_descriptions, cut_masks, default_cuts,
-                   get_cut_set)
+                   get_cut_set, parse_cut_windows, with_windows)
 from .eventntuple import (DEFAULT_TRIGGERS, ORIGIN_NAMES, SID_TT_FRONT,
                           TREE_PATH, WEIGHT_BRANCH, EventNtupleError,
                           origin_codes, parse_trigger_paths, read_eventntuple)
@@ -126,7 +126,7 @@ class FullsimError(RuntimeError):
 
 def reduce_file(path: Path, active: list[str], trkqual_min: float,
                 trkpid_min: float, triggers=DEFAULT_TRIGGERS,
-                cut_set: str = CUT_SET) -> dict:
+                cut_set: "str | CutSet" = CUT_SET) -> dict:
     """One file's selected events, reduced to flat per-event arrays, and its
     cut flow. Done per file so the jagged arrays never all sit in memory."""
     return reduce_data(read_eventntuple(path, triggers), active, trkqual_min,
@@ -135,7 +135,7 @@ def reduce_file(path: Path, active: list[str], trkqual_min: float,
 
 def reduce_data(data: dict, active: list[str], trkqual_min: float,
                 trkpid_min: float, triggers=DEFAULT_TRIGGERS,
-                cut_set: str = CUT_SET) -> dict:
+                cut_set: "str | CutSet" = CUT_SET) -> dict:
     """reduce_file for EventNtuple groups already in memory."""
     import awkward as ak
 
@@ -234,9 +234,9 @@ def selection_differences(sel: dict) -> list[str]:
 
 def selection_settings(params: dict) -> dict:
     """The selection the cut parameters name, keyed as run() reports it: the
-    cut set, its thresholds (a negative one means the cut set's own), the
-    active cuts, the trigger paths and the time window (empty: the cut
-    set's)."""
+    cut set, its thresholds (a negative one means the cut set's own), its
+    other limits with cut_windows put in, the active cuts, the trigger paths
+    and the time window (empty: the cut set's)."""
     cut_set = params["cut_set"].strip()
     cs = get_cut_set(cut_set)
     return {
@@ -245,11 +245,19 @@ def selection_settings(params: dict) -> dict:
                         else params["trkqual_min"]),
         "trkpid_min": (cs.trkpid_min if params["trkpid_min"] < 0
                        else params["trkpid_min"]),
+        "cut_windows": parse_cut_windows(params["cut_windows"], cut_set),
         "cuts": active_cuts(params["enable_cuts"], params["disable_cuts"], cut_set),
         "trigger_paths": parse_trigger_paths(params["trigger_paths"]),
         "time_window": list(parse_window(params["time_window"])
                             if params["time_window"].strip() else cs.time_window_ns),
     }
+
+
+def selection_cut_set(sel: dict) -> CutSet:
+    """The cut set of `sel` with its thresholds and cut_windows: every limit
+    the selection applies, for the masks and the report's cut table."""
+    return replace(with_windows(sel["cut_set"], sel["cut_windows"]),
+                   trkqual_min=sel["trkqual_min"], trkpid_min=sel["trkpid_min"])
 
 
 # --- the rates ---------------------------------------------------------------
@@ -455,7 +463,8 @@ def cosmic_groups(params: dict) -> dict[str, list[Path]]:
 def measure_cosmics(params: dict, input_names: list[str], active: list[str],
                     triggers, time_window, onspill_seconds: float,
                     trkqual_min: float, trkpid_min: float,
-                    cut_set: str, presel: tuple | None = None) -> dict | None:
+                    cut_set: "str | CutSet",
+                    presel: tuple | None = None) -> dict | None:
     """The cosmic background from the cosmic sample: its files reduced with
     the same cuts and thresholds as the inputs, the cosmic tracks in the time
     window, each standing for its weight x on-spill time over its dataset's
@@ -691,6 +700,7 @@ def run(context: RunContext) -> RunOutcome:
         cut_set, active, triggers = (selection["cut_set"], selection["cuts"],
                                      selection["trigger_paths"])
         trkqual_min, trkpid_min = selection["trkqual_min"], selection["trkpid_min"]
+        limits = selection_cut_set(selection)
         t_lo, t_hi = selection["time_window"]
         cut_mode = params["cut_mode"].strip()
         if cut_mode not in CUT_MODES:
@@ -711,7 +721,7 @@ def run(context: RunContext) -> RunOutcome:
         for path in context.input_paths:
             data = read_eventntuple(path, triggers)
             parts.append(reduce_data(data, active, trkqual_min, trkpid_min,
-                                     triggers, cut_set))
+                                     triggers, limits))
             if cut_mode == "optimize":
                 candidates.append(tune.candidate_tracks(
                     data, presel, triggers, cut_set))
@@ -762,7 +772,7 @@ def run(context: RunContext) -> RunOutcome:
                            * ONSPILL_SECONDS_PER_EVENT)
         cosmic = measure_cosmics(params, [path.name for path in context.input_paths],
                                  active, triggers, (t_lo, t_hi), onspill_seconds,
-                                 trkqual_min, trkpid_min, cut_set,
+                                 trkqual_min, trkpid_min, limits,
                                  presel if cut_mode == "optimize" else None)
         if cosmic is not None:
             # The rate the measurement amounts to, per second per MeV/c of
@@ -862,7 +872,7 @@ def run(context: RunContext) -> RunOutcome:
         extra["optimize"] = opt_extra
 
     flow_rows = [("No cuts", ev["n_events"], "no selection")] + [
-        (name, n, cut_descriptions(cut_set)[name])
+        (name, n, cut_descriptions(limits)[name])
         for name, n in zip(active, ev["flow"])]
     flow_path = outdir / "cut_flow.csv"
     flow_path.write_text(
@@ -1239,6 +1249,17 @@ SPEC = AnalysisSpec(
                         "this. Negative (the default): cut_set's "
                         f"({', '.join(f'{n} {c.trkpid_min:g}' for n, c in CUT_SETS.items())}).",
             default=-1.0, minimum=-1.0, maximum=1.0,
+        ),
+        ParamSpec(
+            name="cut_windows",
+            description="Limits to use instead of cut_set's, as "
+                        "'name=low:high,...', e.g. 'tandip=0.50:0.8787,d0=-60:94'. "
+                        "Names: tandip (pz_over_pt), d0 (within_d0, mm), t0err "
+                        "(within_t0err, ns, high only) and nactive (has_hits, low "
+                        "only). A side left empty, and every name not given, keeps "
+                        "cut_set's. Empty (the default): all of cut_set's. Give the "
+                        "cosmic rate the same limits.",
+            default="", kind="text", allow_empty=True,
         ),
     ),
     input_hint=(

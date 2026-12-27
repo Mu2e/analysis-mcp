@@ -1237,7 +1237,8 @@ mixed with pileup: CeMLeadingLogMix1BB EventNtuple files, e.g.
    except its fit ranges (`in_mom_range`, `within_t0`), which the momentum
    scan and `time_window` stand in for. Add or drop cuts by name with
    `enable_cuts` / `disable_cuts`, and move the `trkqual_min` / `trkpid_min`
-   thresholds (default: the set's, 0.145 and 0.574 for `run1a_v01`). `or_trigger` passes an event that any of
+   thresholds (default: the set's, 0.145 and 0.574 for `run1a_v01`) or, with
+   `cut_windows`, the set's tan(dip), d0, t0 error and active-hit limits. `or_trigger` passes an event that any of
    `trigger_paths` accepted, by default the production tracker paths
    `apr_TrkDe_80m70p` or `cpr_TrkDe_80m70p`, as in pyfitter. With every cut
    on, the cut flow on a CE mix file matches pyfitter's cut for cut. The cut

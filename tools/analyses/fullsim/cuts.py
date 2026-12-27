@@ -26,7 +26,8 @@ within_t0 are there to enable, but here the momentum window is scanned and
 the time window is the time_window parameter.
 """
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -93,7 +94,10 @@ CUT_ORDER = (
 _FIT_RANGES = ("in_mom_range", "within_t0")
 
 
-def get_cut_set(name: str) -> CutSet:
+def get_cut_set(name: "str | CutSet") -> CutSet:
+    """The cut set of that name; a CutSet (with_windows) is itself."""
+    if isinstance(name, CutSet):
+        return name
     try:
         return CUT_SETS[name]
     except KeyError:
@@ -101,7 +105,66 @@ def get_cut_set(name: str) -> CutSet:
                        f"{', '.join(CUT_SETS)}") from None
 
 
-def cut_descriptions(cut_set: str = CUT_SET) -> dict[str, str]:
+def cut_windows(cs: CutSet) -> dict[str, list]:
+    """The limits cut_windows can move, as name -> [low, high]; None: the
+    cut has no limit on that side. TrkQual, TrkPID and the time window have
+    parameters of their own."""
+    return {"tandip": list(cs.tandip_window), "d0": list(cs.d0_window_mm),
+            "t0err": [None, cs.t0err_max_ns],
+            "nactive": [cs.min_active_hits, None]}
+
+
+def with_windows(cut_set: "str | CutSet", windows: dict[str, list]) -> CutSet:
+    """`cut_set` with the limits of `windows` (as cut_windows gives them)."""
+    return replace(get_cut_set(cut_set), tandip_window=tuple(windows["tandip"]),
+                   d0_window_mm=tuple(windows["d0"]),
+                   t0err_max_ns=windows["t0err"][1],
+                   min_active_hits=windows["nactive"][0])
+
+
+def parse_cut_windows(text: str, cut_set: str = CUT_SET) -> dict[str, list]:
+    """`cut_set`'s limits with those in `text`, 'name=low:high,...', put in.
+    A side left empty keeps the cut set's."""
+    windows = cut_windows(get_cut_set(cut_set))
+    seen = set()
+    for item in (part.strip() for part in text.split(",")):
+        if not item:
+            continue
+        name, equals, limits = (s.strip() for s in item.partition("="))
+        if name not in windows:
+            own = {"trkqual": "trkqual_min", "trkpid": "trkpid_min"}.get(name)
+            raise CutError(f"cut_windows: unknown name {name!r}. Known: "
+                           f"{', '.join(windows)}" + (f"; use {own}" if own else ""))
+        if name in seen:
+            raise CutError(f"cut_windows: {name} is given twice")
+        seen.add(name)
+        sides = [s.strip() for s in limits.split(":")]
+        try:
+            given = [float(s) if s else None for s in sides]
+        except ValueError:
+            given = []
+        if (not equals or len(given) != 2 or given == [None, None]
+                or not all(v is None or math.isfinite(v) for v in given)):
+            raise CutError(f"cut_windows: {item!r} must be '{name}=low:high' in "
+                           "numbers; a side left empty keeps the cut set's")
+        for side, word in enumerate(("low", "high")):
+            if given[side] is None:
+                continue
+            if windows[name][side] is None:
+                raise CutError(f"cut_windows: {item!r}: {name} has no {word} limit")
+            windows[name][side] = given[side]
+        low, high = windows[name]
+        if low is not None and high is not None and not low < high:
+            raise CutError(f"cut_windows: {name} from {low:g} to {high:g}: the low "
+                           "limit must be below the high one")
+    hits = windows["nactive"][0]
+    if hits != int(hits):
+        raise CutError(f"cut_windows: nactive {hits:g} must be a whole number")
+    windows["nactive"][0] = int(hits)
+    return windows
+
+
+def cut_descriptions(cut_set: "str | CutSet" = CUT_SET) -> dict[str, str]:
     """name -> description, in pyfitter's order, with `cut_set`'s values."""
     cs = get_cut_set(cut_set)
     return {
@@ -176,7 +239,7 @@ def _at_all(at_surface, condition):
 
 def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
               trkpid_min: float | None = None, triggers=DEFAULT_TRIGGERS,
-              cut_set: str = CUT_SET) -> dict:
+              cut_set: "str | CutSet" = CUT_SET) -> dict:
     """name -> track-level boolean mask for every cut, in cut order, with
     `cut_set`'s thresholds (`trkqual_min`/`trkpid_min` override its two
     MVA thresholds when given). `triggers`: the paths or_trigger accepts
