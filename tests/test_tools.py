@@ -2960,8 +2960,9 @@ def _track(pdg=11, nactive=30, qual=0.9, pid=0.9, status=1, goodfit=1, segs=None
 def _eventntuple(events):
     """EventNtuple groups, as read_eventntuple returns them, from events of
     {"tracks": [...], "crv": [(time, PEs, nHits, start, end)], "trig": 0/1,
-    "calo": [cluster energies], "wt": {stored weight name: value}}. "trig"
-    sets every default trigger path; a dict {path: 0/1} sets each. "calo" defaults to one 50 MeV cluster.
+    "calo": [cluster energies, or (energy, time)], "wt": {stored weight name: value}}. "trig"
+    sets every default trigger path; a dict {path: 0/1} sets each. "calo" defaults to one 50 MeV
+    cluster; a cluster without a time is at 910 ns, just after the default track.
     Every event carries a far-off coincidence so the CRV arrays have a type."""
     import awkward as ak
     far = (-5000.0, 1.0, 1, -5000.0, -4990.0)
@@ -2979,9 +2980,10 @@ def _eventntuple(events):
                           for k, field in enumerate(("time", "PEs", "nHits",
                                                      "timeStart", "timeEnd"))}
                          for coincs in crv]),
-        "calo": ak.Array([{"caloclusters.energyDep_": [float(e) for e in
-                                                       ev.get("calo", [50.0])]}
-                          for ev in events]),
+        "calo": ak.Array([{"caloclusters.energyDep_": [float(e) for e, _ in clusters],
+                           "caloclusters.time_": [float(t) for _, t in clusters]}
+                          for clusters in ([c if isinstance(c, tuple) else (c, 910.0)
+                                            for c in ev.get("calo", [50.0])] for ev in events)]),
         "trk": ak.Array([{"trk.pdg": [t["pdg"] for t in trks],
                           "trk.nactive": [t["nactive"] for t in trks],
                           "trk.status": [t["status"] for t in trks],
@@ -3274,6 +3276,51 @@ def test_cosmic_rate_and_shape_count_with_cut_windows(tmp_dir):
         out = _cosmic_rate_run(tmp_dir, files, {"cut_windows": "tandip=0.45:"}, analysis)
         assert std.error is None and out.error is None, (analysis, std.error, out.error)
         assert (std.metrics[key], out.metrics[key]) == (1, 2), (analysis, out.metrics)
+
+
+def test_fullsim_no_early_calo_vetoes_a_large_cluster_just_before_the_track():
+    """A cosmic muon that crosses the calorimeter 5-150 ns before the electron
+    it made; the track (at 900 ns) itself comes before its own cluster."""
+    def kept(*clusters):
+        data = _eventntuple([{"tracks": [_track()], "calo": list(clusters)}])
+        return bool(fs_cuts.cut_masks(data, "minus")["no_early_calo"][0][0])
+    own = (90.0, 912.0)
+    assert kept(own) and kept()
+    assert not kept(own, (190.0, 830.0))                    # 70 ns before
+    assert kept(own, (49.0, 830.0)) and not kept(own, (51.0, 830.0))
+    assert kept(own, (190.0, 749.0)) and not kept(own, (190.0, 751.0))      # 150 ns
+    assert kept(own, (190.0, 896.0)) and not kept(own, (190.0, 894.0))      # 5 ns
+    # off unless asked for, and named in the report's table
+    assert "no_early_calo" not in fs_cuts.default_cuts() + tuple(fs_cuts.active_cuts("", ""))
+    assert "no_early_calo" in fs_cuts.active_cuts("no_early_calo", "")
+    assert "50 MeV" in fs_cuts.cut_descriptions()["no_early_calo"]
+    # tracks are judged one by one: only the one the cluster precedes fails
+    late = _track(segs=[_seg(0, time=1200.0), _seg(1, time=1210.0), _seg(100), _seg(104)])
+    data = _eventntuple([{"tracks": [_track(), late], "calo": [own, (190.0, 830.0)]}])
+    assert fs_cuts.cut_masks(data, "minus")["no_early_calo"].tolist() == [[False, True]]
+
+
+def test_fullsim_no_early_calo_needs_the_cluster_times():
+    import awkward as ak
+    data = _eventntuple([{"tracks": [_track()]}])
+    data["calo"] = ak.Array([{"caloclusters.energyDep_": [50.0]}])
+    masks = fs_cuts.cut_masks(data, "minus")
+    assert "no_early_calo" not in masks
+    try:
+        fs_cuts.apply_cuts(masks, ["no_early_calo"], data["trk"]["trk.pdg"])
+    except fs_cuts.CutError as exc:
+        assert "caloclusters.time_" in str(exc), exc
+    else:
+        raise AssertionError("the cut was skipped")
+
+
+def test_cosmic_rate_counts_with_the_early_calo_veto(tmp_dir):
+    muon = {"tracks": [_track(sims=COSMIC_SIMS)], "calo": [(90.0, 912.0), (190.0, 830.0)]}
+    files = {"nts.me.Cosmic.c.001430_00000000.root":
+             ([0], 100.0, [{"tracks": [_track(sims=COSMIC_SIMS)]}, muon])}
+    for enable, tracks in (("", 2), ("no_early_calo", 1)):
+        out = _cosmic_rate_run(tmp_dir, files, {"enable_cuts": enable})
+        assert out.error is None and out.metrics["n_tracks"] == tracks, (enable, out)
 
 
 def test_fullsim_a_cut_without_its_branch_is_refused_not_skipped():

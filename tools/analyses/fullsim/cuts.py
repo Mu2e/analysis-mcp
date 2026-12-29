@@ -75,6 +75,12 @@ CRV_DT_NS = (0.0, 150.0)
 UPSTREAM_VETO_DT_NS = (40.0, 110.0)
 # Two downstream e+- tracks closer in time than this veto each other.
 MULTI_TRK_DT_NS = 150.0
+# no_early_calo: a calorimeter cluster above this energy (MeV), this long
+# before the track (track time at the tracker front minus cluster time, open
+# interval), is the cosmic muon that made the electron. The track's own
+# cluster comes after it.
+EARLY_CALO_MEV = 50.0
+EARLY_CALO_DT_NS = (5.0, 150.0)
 # pyfitter's fit ranges, as cuts: its default momentum fit range, and
 # run1a_v01's time range.
 MOM_RANGE_MEVC = (100.0, 110.0)
@@ -87,11 +93,12 @@ CUT_ORDER = (
     "is_reco_electron_or_positron", "has_downstream", "charge_selection",
     "or_trigger", "upstream_veto", "no_multi_trk_veto", "good_trkpid",
     "pz_over_pt", "within_d0", "st_boundary", "has_st", "no_opa", "no_tsda",
-    "good_trkqual", "has_hits", "within_t0err", "no_crv_veto", "in_mom_range",
-    "within_t0",
+    "good_trkqual", "has_hits", "within_t0err", "no_crv_veto", "no_early_calo",
+    "in_mom_range", "within_t0",
 )
-# Cuts outside the defaults: the fit ranges.
-_FIT_RANGES = ("in_mom_range", "within_t0")
+# Cuts outside the defaults: the fit ranges, and no_early_calo, which is not
+# pyfitter's.
+_NOT_DEFAULT = ("no_early_calo", "in_mom_range", "within_t0")
 
 
 def get_cut_set(name: "str | CutSet") -> CutSet:
@@ -196,15 +203,19 @@ def cut_descriptions(cut_set: "str | CutSet" = CUT_SET) -> dict[str, str]:
         "within_t0err": f"t0 error < {cs.t0err_max_ns:g} ns at the tracker middle",
         "no_crv_veto": ("no CRV coincidence {:g}-{:g} ns before the track at the "
                         "tracker front").format(*CRV_DT_NS),
+        "no_early_calo": ("no calorimeter cluster above {:g} MeV {:g}-{:g} ns before "
+                          "the track at the tracker front").format(EARLY_CALO_MEV,
+                                                                   *EARLY_CALO_DT_NS),
         "in_mom_range": "{:g} < p < {:g} MeV/c at the tracker front".format(*MOM_RANGE_MEVC),
         "within_t0": "{:g} < t0 < {:g} ns at the tracker front".format(*T0_WINDOW_NS),
     }
 
 
 def default_cuts(cut_set: str = CUT_SET) -> tuple:
-    """`cut_set`'s switch set, less the fit-range cuts (module docstring)."""
+    """`cut_set`'s switch set, less the fit-range cuts (module docstring)
+    and no_early_calo."""
     get_cut_set(cut_set)
-    return tuple(n for n in CUT_ORDER if n not in _FIT_RANGES)
+    return tuple(n for n in CUT_ORDER if n not in _NOT_DEFAULT)
 
 
 class CutError(ValueError):
@@ -244,8 +255,8 @@ def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
     `cut_set`'s thresholds (`trkqual_min`/`trkpid_min` override its two
     MVA thresholds when given). `triggers`: the paths or_trigger accepts
     (any of them), as read by read_eventntuple. A cut whose branch the
-    data lacks (trk.tsdainter, or the loop-helix rad for within_d0) is left
-    out; apply_cuts refuses it if it is active."""
+    data lacks (trk.tsdainter, the loop-helix rad for within_d0, or the
+    cluster times for no_early_calo) is left out; apply_cuts refuses it if it is active."""
     import awkward as ak
 
     cs = get_cut_set(cut_set)
@@ -342,6 +353,14 @@ def cut_masks(data: dict, sign: str, trkqual_min: float | None = None,
     near = (dt_crv > CRV_DT_NS[0]) & (dt_crv < CRV_DT_NS[1])
     masks["no_crv_veto"] = ~ak.any(ak.any(near, axis=3), axis=2)
 
+    # The same, against every large calorimeter cluster.
+    calo = data["calo"]
+    if "caloclusters.time_" in ak.fields(calo):
+        t_large = calo["caloclusters.time_"][calo["caloclusters.energyDep_"] > EARLY_CALO_MEV]
+        dt_calo = front_times[:, :, :, None] - t_large[:, None, None, :]
+        early = (dt_calo > EARLY_CALO_DT_NS[0]) & (dt_calo < EARLY_CALO_DT_NS[1])
+        masks["no_early_calo"] = ~ak.any(ak.any(early, axis=3), axis=2)
+
     masks["in_mom_range"] = _at_all(
         at_front, (MOM_RANGE_MEVC[0] < p) & (p < MOM_RANGE_MEVC[1]))
     masks["within_t0"] = _at_all(
@@ -363,7 +382,8 @@ def apply_cuts(masks: dict, active: list[str], ntracks) -> tuple:
     if missing:
         raise CutError(f"cut(s) {', '.join(missing)} need branches this "
                        "EventNtuple does not have (trk.tsdainter for no_tsda, "
-                       "trksegpars_lh.rad for within_d0)")
+                       "trksegpars_lh.rad for within_d0, caloclusters.time_ for "
+                       "no_early_calo)")
     combined = ak.ones_like(ntracks, dtype=bool)
     flow = []
     for name in active:

@@ -43,10 +43,11 @@ BRANCHES: dict[str, list[str]] = {
 WEIGHT_BRANCH = "evtwt."
 # Read where the file has them: the TSDA intersection flag no_tsda needs
 # (cuts.py refuses no_tsda when it is absent, so a cut set without the veto
-# still reads older ntuples), and the event weights a weighted sample is
-# counted with.
+# still reads older ntuples), the calorimeter cluster times of no_early_calo
+# (the same), and the event weights a weighted sample is counted with.
 OPTIONAL_BRANCHES: dict[str, list[str]] = {
     "evt": [WEIGHT_BRANCH],
+    "calo": ["caloclusters.time_"],
     "trk": ["trk.tsdainter"],
 }
 
