@@ -1227,7 +1227,9 @@ SPEC = AnalysisSpec(
             description="Comma-separated cuts to apply on top of cut_set's "
                         "defaults. Known cuts: " + ", ".join(CUT_ORDER) + ". "
                         "in_mom_range and within_t0 are pyfitter's fit ranges, "
-                        "which the momentum scan and time_window stand in for.",
+                        "which the momentum scan and time_window stand in for; "
+                        "no_early_calo (ours) vetoes a cosmic muon's calorimeter "
+                        "cluster just before the track.",
             default="", kind="text", allow_empty=True,
         ),
         ParamSpec(

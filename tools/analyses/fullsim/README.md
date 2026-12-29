@@ -124,6 +124,14 @@ are available with `enable_cuts` but off by default: here the momentum
 window is scanned and the time window is `time_window`. With every cut on,
 the cut flow on the file above is pyfitter's, cut for cut.
 
+`no_early_calo` is ours, not pyfitter's, and off by default
+(`enable_cuts=no_early_calo`; give `cosmic_rate` the same). It vetoes a track
+with a calorimeter cluster above 50 MeV 5-150 ns before it: the cosmic muon
+that made the electron crossed the calorimeter first (about 190 MeV). A
+conversion electron has its own cluster only after the tracker. On
+`CeMLeadingLogMix1BB.MDC2025bi_best_v2_0` it costs 0.34% of the selected CE
+(93 of 27,043), all by chance pileup; at 20 MeV it would cost 30%.
+
 Two cuts follow what pyfitter's code does rather than what its comments
 say. The upstream and multi-track vetoes ask for `trk.t0`, which pyfitter
 never reads, so they time each track by its tracker-front segments (the
